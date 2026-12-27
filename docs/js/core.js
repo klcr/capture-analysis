@@ -3,7 +3,8 @@
 // 流れ: 特徴点(SIFT) → 対応付け → 5点法 → カメラ位置の逐次復元 → バンドル調整 → 平面掃引+SGM → 点群統合
 // カメラの式: Xc = R X + t, 画素 = f * d(r) * (Xc.x/Xc.z, Xc.y/Xc.z) + 画像中心
 
-const MESH = typeof importScripts==='function' ? (importScripts('mesh.js'), Mesh) : require('./mesh.js');
+const MESH = typeof importScripts==='function' ? (importScripts('mesh.js','shape.js'), Mesh) : require('./mesh.js');
+const SHAPE = typeof importScripts==='function' ? Shape : require('./shape.js');
 let seed = 1;
 const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
 
@@ -319,7 +320,7 @@ async function reconstruct(imgs, opt, say, pool) {
   const pairs=[]; list.forEach(([i,j],k)=>{ const m=found[k]; if(m.length<16)return;
     const r=relPose(m.map(q=>nrm[i][q[0]]),m.map(q=>nrm[j][q[1]]),th/Math.sqrt(cams[i].f0*cams[j].f0)); if(!r||r.inl.length<16||r.inl.length<.2*m.length)return;
     pairs.push({i,j,R:r.R,t:r.t,ang:r.ang,front:r.front,m:r.inl.map(q=>m[q])}); });
-  if(!pairs.length)throw new Error('写真どうしの共通部分を見つけられなかった。同じ物を少しずつ位置を変えて撮った写真が必要である。');
+  if(!pairs.length)throw new Error('共通点なし。隣と7割重ねて撮り直す。');
   // 対応点を全写真でつなぐ
   const off=[0]; F.forEach(f=>off.push(off[off.length-1]+f.n)); const par=new Int32Array(off[N]).map((_,i)=>i);
   const find=a=>{ while(par[a]!==a){par[a]=par[par[a]];a=par[a];} return a; };
@@ -351,7 +352,7 @@ async function reconstruct(imgs, opt, say, pool) {
   for(const p of pairs.slice(0,6)){ cams.forEach(c=>c.on=false); tracks.forEach(T=>{T.X=null;T.obs=[];}); Object.assign(sh,{g:0,k1:0,k2:0});
     cams[p.i].R=[1,0,0,0,1,0,0,0,1]; cams[p.i].t=[0,0,0]; cams[p.j].R=p.R; cams[p.j].t=p.t.slice(); cams[p.i].on=cams[p.j].on=true;
     triAll(4,1); if(live().length>=20){ok=true;break;} }
-  if(!ok)throw new Error('写真の間の移動量が足りない。その場で向きを変えるのではなく、横へ移動しながら撮った写真が必要である。');
+  if(!ok)throw new Error('視差不足。立ち位置を変えて撮り直す。');
   ba(15,2); prune(4); triAll(4,1);
   const fail=new Map(); let non=2;
   for(;;){ say('カメラ位置を復元',non/N,`${non}/${N}枚`);
@@ -374,7 +375,7 @@ async function reconstruct(imgs, opt, say, pool) {
     if(good<12||good<.3*cor.length){ fail.set(bi,non); continue; }
     c.on=true; non++; reobs(); triAll(4,1.5); ba(8,2); prune(4); }
   say('全体を調整',.3,''); triAll(4,1.5); reobs(); ba(25,1.5); prune(2.5); triAll(2.5,1.5); say('全体を調整',.7,''); ba(25,1); prune(2);
-  const P=live(); if(P.length<20)throw new Error('共通する点が少なく、形を復元できなかった。模様のある物を、重なりを大きくして撮り直すとよい。');
+  const P=live(); if(P.length<20)throw new Error('対応点不足。模様のある面を、重なりを増やして撮り直す。');
   let e=0,n=0; for(const T of P)for(const o of T.obs){ const q=project(cams[o[0]],sh,T.X); e+=(q[0]-o[1])**2+(q[1]-o[2])**2; n++; }
   return { cams, sh, pts:P, rms:Math.sqrt(e/n), feats:F.map(f=>f.n), pairs:pairs.length };
 }
@@ -455,6 +456,12 @@ async function dense(rec, imgs, opt, say, pool) {
 
 // 並列に回せる仕事。画面側が複数の Worker に配る
 const work=j=>j.kind==='sift'?sift(j.g,j.w,j.h,j.n):j.kind==='match'?match(j.A,j.B):j.kind==='tsdf'?MESH.tsdf(j):depthMap(j.V,j.nbs,j.a,j.b,j.D);
+// 深度の点と視線からくぼみを調べる。撮影中は粗い深度で、本計算では本来の深度で行う
+function findRecess(rec, views) {
+  const cams=rec.cams.filter(c=>c.on), P=[], vis=[], st=Math.max(2,Math.round(Math.sqrt(views.reduce((s,v)=>s+v.W*v.H,0)/50000)));
+  for(const v of views){ const k=cams.indexOf(rec.cams[v.id]); for(let y=2;y<v.H-2;y+=st)for(let x=2;x<v.W-2;x+=st){ const q=y*v.W+x; if(!v.mask[q])continue; const z=v.z[q]; P.push(...mtv(v.R,[(x+.5-v.W/2)/v.f*z-v.t[0],(y+.5-v.H/2)/v.f*z-v.t[1],z-v.t[2]])); vis.push(1<<k>>>0); } }
+  return SHAPE.recess(cams,P,vis,SHAPE.scene(cams,P,vis).focus);
+}
 async function run(imgs, opt, say, emit, pool) {
   seed=1; const t0=Date.now(), rec=await reconstruct(imgs,opt,say,pool);
   // 上方向をカメラの上向きの平均でそろえ、中心を原点へ、中央の距離を1にする
@@ -462,16 +469,18 @@ async function run(imgs, opt, say, emit, pool) {
   { const l=.02*on.length, A=[l,0,0,0,l,0,0,0,l]; for(const c of on)for(let i=0;i<3;i++)for(let j=0;j<3;j++)A[i*3+j]+=c.R[i]*c.R[j]; const u=solve3(A,up.map(v=>v*l)); if(u)up=unit(u); } // 水平に構えた写真の横軸と直交する向きへ寄せる
   { let g=[0,0,0]; rec.cams.forEach((c,i)=>{ if(c.on&&imgs[i].up){ const v=mtv(c.R,unit(imgs[i].up)); g=g.map((q,k)=>q+v[k]); } }); if(norm(g)>.5*on.length){ g=unit(g); const d=dot(g,up); if(Math.abs(d)>.5)up=g.map(v=>v*Math.sign(d)); } } // 加速度計の重力方向。符号は端末により逆なので映像と合わせる
   const c0=on[0].R, zx=unit(cross(up,[c0[6],c0[7],c0[8]])), zz=cross(zx,up), G=[...zx,...up,...zz]; // 行=新しい軸
-  const mid=[0,1,2].map(k=>median(rec.pts.map(T=>T.X[k]))), sc=1/median(on.map(c=>mv(c.R,mid)[2]+c.t[2]));
+  const mid=[0,1,2].map(k=>median(rec.pts.map(T=>T.X[k]))), vis=Uint32Array.from(rec.pts,T=>T.obs.reduce((m,o)=>m|1<<on.indexOf(rec.cams[o[0]]),0)>>>0), kind=opt.scene||SHAPE.scene(on,Float32Array.from(rec.pts.flatMap(T=>T.X)),vis).kind;
+  // 空間では点の中央がカメラの横や後ろに来るため、写真ごとの点までの距離を使う
+  const sc=1/median(kind==='space'?on.map((c,k)=>median(rec.pts.filter((_,i)=>vis[i]>>>k&1).map(T=>mv(c.R,T.X)[2]+c.t[2]))):on.map(c=>mv(c.R,mid)[2]+c.t[2]));
   for(const c of rec.cams)if(c.on){ const m=mv(c.R,mid); c.t=c.t.map((v,i)=>(v+m[i])*sc); c.R=mm(c.R,tr(G)); }
   for(const T of rec.pts)T.X=mv(G,sub(T.X,mid)).map(v=>v*sc);
-  const info={ rms:rec.rms, f:rec.cams.map(c=>c.f0*Math.exp(rec.sh.g)), k1:rec.sh.k1, k2:rec.sh.k2, feats:rec.feats, pairs:rec.pairs, tracks:rec.pts.length, n:imgs.length,
+  const info={ kind, rms:rec.rms, f:rec.cams.map(c=>c.f0*Math.exp(rec.sh.g)), k1:rec.sh.k1, k2:rec.sh.k2, feats:rec.feats, pairs:rec.pairs, tracks:rec.pts.length, n:imgs.length,
     cams:rec.cams.map((c,i)=>({id:i,on:c.on,R:c.R,t:c.t,w:imgs[i].w,h:imgs[i].h,f:c.f0*Math.exp(rec.sh.g)})) };
   const sp=new Float32Array(rec.pts.length*3), scv=new Uint8Array(sp.length); rec.pts.forEach((T,i)=>{ sp.set(T.X,i*3); const o=T.obs[0],m=imgs[o[0]],k=(Math.floor(o[2]+m.h/2)*m.w+Math.floor(o[1]+m.w/2))*4; for(let c=0;c<3;c++)scv[i*3+c]=m.rgba[k+c]; });
-  emit({type:'sparse',info,pos:sp,col:scv}); if(opt.sparse)return;
-  const d=await dense(rec,imgs,opt,say,pool);
+  emit({type:'sparse',info,pos:sp,col:scv,vis}); if(opt.sparse){ if(opt.probe)emit({type:'probe',recess:kind==='object'?findRecess(rec,(await dense(rec,imgs,{size:160,planes:48,nb:3,voxel:1},()=>{},pool)).views):null}); return; }
+  const d=await dense(rec,imgs,opt,say,pool); info.recess=kind==='object'?findRecess(rec,d.views):null;
   // 範囲を変えて面だけを作り直せるよう、元の写真と深度を持っておく
-  const cams=info.cams.map((c,i)=>({...c,k1:rec.sh.k1,k2:rec.sh.k2,im:imgs[i]})).filter(c=>c.on), remesh=async o=>MESH.build(d.views,d.pos,cams,cams.map(c=>c.im),{res:192,faces:60000,tex:2048,...o},say,pool);
+  const cams=info.cams.map((c,i)=>({...c,k1:rec.sh.k1,k2:rec.sh.k2,im:imgs[i]})).filter(c=>c.on), remesh=async o=>MESH.build(d.views,d.pos,cams,cams.map(c=>c.im),{res:192,faces:60000,tex:2048,crop:SHAPE.DEF[info.kind].crop,...o},say,pool);
   let mesh=null, why=''; if(opt.mesh)try{ mesh=await remesh(opt.mesh); }catch(e){ why=e.message; }
   emit({type:'done',info,...d,mesh,why,ms:Date.now()-t0}); return remesh;
 }

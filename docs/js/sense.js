@@ -21,28 +21,28 @@ function chol(A,b,n){ const L=A.slice(); for(let j=0;j<n;j++){ let d=L[j*n+j]; f
 /* 映像から求めた撮影位置(縮尺なし)の動きと加速度を突き合わせ、模型の1が何mかを求める
    cams:[{t,R(世界→カメラ),c(位置)}] 時刻順, imu:[{t,a:[m/s2 重力込み],w:[度/s]}] */
 function scaleImu(cams,imu){
-  if(cams.length<5||imu.length<50)return{why:'撮影位置か加速度の記録が足りない'};
+  if(cams.length<5||imu.length<50)return{why:'記録不足'};
   const iv=cams.slice(1).map((c,i)=>({a:cams[i],b:c,V:mm(cams[i].R,T(c.R))})).filter(q=>q.b.t-q.a.t<4&&q.a.t-.2>imu[0].t&&q.b.t+.2<imu[imu.length-1].t);
-  if(iv.length<4)return{why:'加速度の記録が撮影の区間を覆っていない'};
+  if(iv.length<4)return{why:'撮影区間の記録不足'};
   // 画面の向きと、映像とセンサーの時刻差を、回転の一致から決める
   const bias=[0,0,0]; const err=(th,td,bw)=>{ let e=0,n=0; const m=[0,0,0]; for(const q of iv){ const I=integrate(imu,q.a.t+td,q.b.t+td,th,bw),r=log(mm(T(I.R),q.V)),dt=q.b.t-q.a.t; e+=r[0]**2+r[1]**2+r[2]**2; n++; r.forEach((v,j)=>m[j]-=v/dt/iv.length); } return{e:Math.sqrt(e/n)/D2R,m}; };
   let best={e:1e9}; for(const th of[0,90,180,270])for(let td=-.2;td<=.2001;td+=.04){ const r=err(th,td,bias); if(r.e<best.e)best={e:r.e,th,td,m:r.m}; }
   for(let p=0,st=.02;p<4;p++,st/=2){ const bw=best.m&&p?bias.slice():best.m.map(v=>v*.9); bw.forEach((v,j)=>bias[j]=v); let c={e:1e9}; for(const td of[best.td-st,best.td,best.td+st]){ const r=err(best.th,td,bias); if(r.e<c.e)c={e:r.e,td,m:r.m}; } best={...best,e:c.e,td:c.td,m:c.m}; c.m.forEach((v,j)=>bias[j]+=v*.9); }
-  if(best.e>4)return{why:`角速度と映像の回転が合わない（差${best.e.toFixed(1)}度）`,rot:best.e};
+  if(best.e>4)return{why:`映像と回転が不一致（差${best.e.toFixed(1)}°）`,rot:best.e};
   const N=cams.length,n=10+3*N,id=new Map(cams.map((c,i)=>[c,i])),rows=[];
   for(const q of iv){ const k=id.get(q.a),l=id.get(q.b),dt=q.b.t-q.a.t,Ra=T(q.a.R),Rb=T(q.b.R),I=integrate(imu,q.a.t+best.td,q.b.t+best.td,best.th,bias),al=mv(Ra,I.al),be=mv(Ra,I.be),A=mm(Ra,I.A),B=mm(Ra,I.B);
     for(let j=0;j<3;j++){ const r=[[0,q.b.c[j]-q.a.c[j]],[1+j,-dt*dt/2],[10+3*k+j,-dt]],s=[[1+j,-dt],[10+3*l+j,1],[10+3*k+j,-1]]; for(let m=0;m<3;m++){ r.push([4+m,A[j*3+m]],[7+m,Rb[j*3+m]-Ra[j*3+m]]); s.push([4+m,B[j*3+m]]); } rows.push([r,al[j],1/.008],[s,be[j],1/.03]); } }
   let x=null,rel=1,H=null; for(let it=0;it<4;it++){ const M=new Float64Array(n*n),y=new Float64Array(n),R=rows.slice(); for(let m=0;m<3;m++)R.push([[[4+m,1]],0,1/.1],[[[7+m,1]],0,1/.05]);
     if(x){ const g=[x[1],x[2],x[3]],G=Math.hypot(...g); R.push([g.map((v,m)=>[1+m,v/G]),9.81,1/.05]); }
-    for(const[r,b,w]of R)for(const[i,v]of r){ y[i]+=w*w*v*b; for(const[j,u]of r)M[i*n+j]+=w*w*v*u; } for(let i=0;i<n;i++)M[i*n+i]+=1e-9; H=chol(M,y,n); if(!H)return{why:'縮尺の方程式を解けない'}; x=H(y);
-    if(!it&&Math.abs(Math.hypot(x[1],x[2],x[3])-9.81)>2.5)return{why:'重力の大きさが9.8 m/s²に合わない',rot:best.e};
+    for(const[r,b,w]of R)for(const[i,v]of r){ y[i]+=w*w*v*b; for(const[j,u]of r)M[i*n+j]+=w*w*v*u; } for(let i=0;i<n;i++)M[i*n+i]+=1e-9; H=chol(M,y,n); if(!H)return{why:'解なし'}; x=H(y);
+    if(!it&&Math.abs(Math.hypot(x[1],x[2],x[3])-9.81)>2.5)return{why:'重力が9.8 m/s²と不一致',rot:best.e};
     let c=0; for(const[r,b,w]of rows){ let s=-b; for(const[i,v]of r)s+=v*x[i]; c+=s*s*w*w; } const e=new Float64Array(n); e[0]=1; rel=Math.sqrt(H(e)[0]*Math.max(1,c/Math.max(1,rows.length-3*N-4)))/Math.abs(x[0]); }
   return{s:Math.abs(x[0]),rel,rot:best.e,td:best.td,th:best.th}; }
 
 /* GPSの軌跡と撮影位置の軌跡を重ね、縮尺を求める */
 const enu=(p,o)=>[(p.lon-o.lon)*111320*Math.cos(o.lat*D2R),(p.lat-o.lat)*110574];
-function scaleGps(cams,gps){ if(gps.length<4)return{why:'GPSの測位が足りない'}; const o=gps[0],P=[],Q=[]; for(const c of cams){ let i=gps.findIndex(g=>g.t>c.t); if(i<=0)continue; const a=gps[i-1],b=gps[i]; if(b.t-a.t>5)continue; const k=(c.t-a.t)/(b.t-a.t),u=enu(a,o),v=enu(b,o); P.push([c.c[0],c.c[2]]); Q.push([u[0]+(v[0]-u[0])*k,u[1]+(v[1]-u[1])*k]); }
-  if(P.length<4)return{why:'GPSの測位が足りない'}; const mean=A=>[0,1].map(j=>A.reduce((s,p)=>s+p[j],0)/A.length),mp=mean(P),mq=mean(Q); let a=0,b=0,vp=0,vq=0; P.forEach((p,i)=>{ const x=p[0]-mp[0],z=p[1]-mp[1],e=Q[i][0]-mq[0],n=Q[i][1]-mq[1]; a+=x*e-z*n; b+=x*n+z*e; vp+=x*x+z*z; vq+=e*e+n*n; }); // z軸は北と逆回りなので符号を反転
+function scaleGps(cams,gps){ if(gps.length<4)return{why:'測位不足'}; const o=gps[0],P=[],Q=[]; for(const c of cams){ let i=gps.findIndex(g=>g.t>c.t); if(i<=0)continue; const a=gps[i-1],b=gps[i]; if(b.t-a.t>5)continue; const k=(c.t-a.t)/(b.t-a.t),u=enu(a,o),v=enu(b,o); P.push([c.c[0],c.c[2]]); Q.push([u[0]+(v[0]-u[0])*k,u[1]+(v[1]-u[1])*k]); }
+  if(P.length<4)return{why:'測位不足'}; const mean=A=>[0,1].map(j=>A.reduce((s,p)=>s+p[j],0)/A.length),mp=mean(P),mq=mean(Q); let a=0,b=0,vp=0,vq=0; P.forEach((p,i)=>{ const x=p[0]-mp[0],z=p[1]-mp[1],e=Q[i][0]-mq[0],n=Q[i][1]-mq[1]; a+=x*e-z*n; b+=x*n+z*e; vp+=x*x+z*z; vq+=e*e+n*n; }); // z軸は北と逆回りなので符号を反転
   let acc=gps.map(g=>g.acc).sort((x,y)=>x-y)[gps.length>>1]; const s=Math.hypot(a,b)/vp,ext=Math.sqrt(vq/P.length); return{s,rel:acc*.6/Math.max(ext,1e-6),ext,acc}; }
 
 /* 追跡: 角を選び、粗→密の2段のLucas-Kanade法で追う */

@@ -7,9 +7,9 @@ const mtv=(R,x,y,z)=>[R[0]*x+R[3]*y+R[6]*z,R[1]*x+R[4]*y+R[7]*z,R[2]*x+R[5]*y+R[
 
 /* ---------- 範囲 ---------- */
 // 7割以上の写真に写る点の広がりを対象とみなす。scaleは利用者が決める倍率
-function region(pos,views,scale=1) {
+function region(pos,views,scale=1,crop=true) { // cropが偽なら空間とみなし、写った所すべてを含める
   const n=pos.length/3, st=Math.max(1,Math.floor(n/60000)), P=[[],[],[]];
-  for(const need of[.7,.45,0]){ P.forEach(a=>a.length=0);
+  for(const need of crop?[.7,.45,0]:[0]){ P.forEach(a=>a.length=0);
     for(let i=0;i<n;i+=st){ const x=pos[i*3],y=pos[i*3+1],z=pos[i*3+2]; let c=0; for(const v of views){ const R=v.R,Z=R[6]*x+R[7]*y+R[8]*z+v.t[2]; if(Z<=0)continue; const a=Math.abs(v.f*(R[0]*x+R[1]*y+R[2]*z+v.t[0])/Z),b=Math.abs(v.f*(R[3]*x+R[4]*y+R[5]*z+v.t[1])/Z); if(a<v.W*.46&&b<v.H*.46)c++; }
       if(c>=need*views.length){P[0].push(x);P[1].push(y);P[2].push(z);} }
     if(P[0].length>500)break; }
@@ -180,14 +180,14 @@ function texture(P,F,cams,imgs,eps,maxSize) {
 /* ---------- まとめ ---------- */
 // views: 深度 pos: 点群 cams/imgs: 元の写真 opt:{res,faces,tex,range} pool: 並列計算
 async function build(views,pos,cams,imgs,opt,say,pool) {
-  const box=region(pos,views,opt.range||1); if(!box)throw new Error('面を張れるだけの深度が無い。');
+  const box=region(pos,views,opt.range||1,opt.crop); if(!box)throw new Error('深度不足。');
   const ext=box.hi.map((v,k)=>v-box.lo[k]), foot=views.map(v=>1/v.f).sort((a,b)=>a-b)[views.length>>1], vx=Math.max(Math.max(...ext)/opt.res,foot*1.2), g={lo:box.lo,vx,nx:Math.ceil(ext[0]/vx)+1,ny:Math.ceil(ext[1]/vx)+1,nz:Math.ceil(ext[2]/vx)+1};
   say('面を作る',0,`${g.nx}×${g.ny}×${g.nz}の升目`);
   const lite=views.map(v=>({W:v.W,H:v.H,f:v.f,R:v.R,t:v.t,z:v.z,mask:v.mask,cs:prep(v)})),J=8,jobs=Array.from({length:J},(_,i)=>({kind:'tsdf',views:lite,g,k0:Math.floor(g.nz*i/J),k1:Math.floor(g.nz*(i+1)/J)})), out=await pool(jobs,k=>say('面を作る',k/J*.6,''));
   const D=new Float32Array(g.nx*g.ny*g.nz),A=new Float32Array(D.length); let o=0; for(const q of out){D.set(q.D,o);A.set(q.A,o);o+=q.D.length;}
-  patch(D,A,g,.12,3); calmD(D,A,g,.12,2); let m=extract(D,A,g,.12); if(m.F.length<300)throw new Error('面を張れるだけの深度が無い。'); say('面を作る',.7,''); m=dropSmall(m.P,m.F,.02); m=fillHoles(m.P,m.F,vx*14); m.P=smooth(m.P,m.F,10); const raw=m.F.length/3; say('面を作る',.8,'');
+  patch(D,A,g,.12,3); calmD(D,A,g,.12,2); let m=extract(D,A,g,.12); if(m.F.length<300)throw new Error('深度不足。'); say('面を作る',.7,''); m=dropSmall(m.P,m.F,.02); m=fillHoles(m.P,m.F,vx*14); m.P=smooth(m.P,m.F,10); const raw=m.F.length/3; say('面を作る',.8,'');
   m=simplify(m.P,m.F,opt.faces); say('写真を貼る',.1,`${(m.F.length/3).toLocaleString()}面`);
-  const t=texture(m.P,m.F,cams,imgs,vx*2.5,opt.tex); return{...t,raw,box,base:region(pos,views,1),vx};
+  const t=texture(m.P,m.F,cams,imgs,vx*2.5,opt.tex); return{...t,raw,box,base:region(pos,views,1,opt.crop),vx};
 }
 return{build,tsdf,region,prep,extract,simplify,fillHoles,smooth,dropSmall,normals,borders,texture}; })();
 if(typeof module!=='undefined')module.exports=Mesh;
