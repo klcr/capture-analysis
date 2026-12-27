@@ -20,7 +20,7 @@ return d;}
 static V nor(V p){int i;float e=.1;return nz(v(map(add(p,v(e,0,0)),&i)-map(sb(p,v(e,0,0)),&i),map(add(p,v(0,e,0)),&i)-map(sb(p,v(0,e,0)),&i),map(add(p,v(0,0,e)),&i)-map(sb(p,v(0,0,e)),&i)));}
 static float trace(V o,V d,int*id){float t=0;for(int i=0;i<200;i++){float e=map(add(o,mul(d,t)),id);if(e<.02)return t;t+=e;if(t>900)break;}return -1;}
 static V mixv(V a,V b,float t){return add(mul(a,1-t),mul(b,t));}
-int main(int c,char**a){int k=atoi(a[1]),W=960,H=720;float th=k*2*M_PI/32;V o=v(-95*sinf(th),150+12*sinf(k*1.7f),-70*cosf(th)),f=nz(v(sinf(th),-.36,cosf(th))),r=nz(cr(f,v(0,1,0))),u=cr(r,f);float F=.80f*W;V L=nz(v(-.5,.9,.45));
+int main(int c,char**a){int k=atoi(a[1]),W=960,H=720;int lap=k/32;float th=(k+lap*.37f)*2*M_PI/32;V o=v(-(95-12*lap)*sinf(th),150+12*sinf(k*1.7f)-lap*14,-(70-9*lap)*cosf(th)),f=nz(v(sinf(th),lap==1?-.02:lap==2?-.75:-.36,cosf(th)));if(c>7){o=v(atof(a[2]),atof(a[3]),atof(a[4]));f=nz(sb(v(atof(a[5]),atof(a[6]),atof(a[7])),o));}V r=nz(cr(f,v(0,1,0))),u=cr(r,f);float F=.80f*W;V L=nz(v(-.5,.9,.45));
 unsigned char*im=malloc(W*H*3);float*Z=malloc(W*H*4);
 #pragma omp parallel for schedule(dynamic,8)
 for(int y=0;y<H;y++)for(int x=0;x<W;x++){V s=v(0,0,0);for(int q=0;q<9;q++){V d=nz(add(f,add(mul(r,(x+(q%3+.5f)/3-W/2.f)/F),mul(u,-(y+(q/3+.5f)/3-H/2.f)/F))));int id;float t=trace(o,d,&id);V C=v(.62,.72,.76);if(q==4)Z[y*W+x]=t<0?0:t*dt(d,f);

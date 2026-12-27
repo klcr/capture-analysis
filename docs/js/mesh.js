@@ -177,17 +177,58 @@ function texture(P,F,cams,imgs,eps,maxSize) {
   return{pos:Float32Array.from(op),nor,uv:UV,idx,tex,W,H,charts:cn,scale:S,unseen:un/nf};
 }
 
+/* ---------- 欠落 ---------- */
+// 面の縁をたどって輪にする。1点で触れ合う輪は分ける
+function loops(P,F) {
+  const m=new Map(),nx=new Map(),L=[]; for(let i=0;i<F.length;i+=3)for(let k=0;k<3;k++){ const e=ekey(F[i+k],F[i+(k+1)%3]); m.set(e,(m.get(e)||0)+1); }
+  for(let i=0;i<F.length;i+=3)for(let k=0;k<3;k++){ const a=F[i+k],b=F[i+(k+1)%3]; if(m.get(ekey(a,b))===1){ const l=nx.get(a); l?l.push([b,i/3]):nx.set(a,[[b,i/3]]); } }
+  // 3枚以上の面が共有する辺があると縁が途切れる。途切れの始点から先にたどり、両端が近ければ閉じた輪とみなす
+  const dg=new Map(); for(const[a,l]of nx){ dg.set(a,(dg.get(a)||0)+l.length); for(const[b]of l)dg.set(b,(dg.get(b)||0)-1); } const gap=(a,b)=>Math.hypot(P[a*3]-P[b*3],P[a*3+1]-P[b*3+1],P[a*3+2]-P[b*3+2]);
+  for(const s of[...nx.keys()].sort((a,b)=>dg.get(b)-dg.get(a)))while(nx.get(s)?.length){ const path=[],at=new Map(); let a=s; while(true){ if(at.has(a)){ const c=path.splice(at.get(a)); for(const q of c)at.delete(q[0]); if(c.length>2)L.push(c); } const o=nx.get(a); if(!o?.length)break; const[b,f]=o.pop(); at.set(a,path.length); path.push([a,f]); a=b; }
+    if(path.length>8){ let l=0; for(let i=1;i<path.length;i++)l+=gap(path[i][0],path[i-1][0]); if(gap(s,a)<l*.05)L.push(path); } }
+  return L; // 輪ごとに [頂点, その辺を持つ面]
+}
+/* 欠落とは、写真が足りずに面が切れている所。撮影範囲の外周は含めない。ただし空間では、壁の上端で切れた所を天井の欠落として残す。返り値は大きい順
+   hole: 面に開いた穴  pit: 壁だけがあり、底や天井が無い所
+   eye: 欠落が見える撮影位置。遮る物が無く、既存の撮影位置に近い所を選ぶ
+   seen: 欠落を既に写している写真の数。多ければ、模様や明るさが足りない */
+function gaps(P,F,box,cams,g,D,A,crop) {
+  const{lo,vx,nx,ny,nz}=g,un=a=>{ const l=Math.hypot(...a)||1; return a.map(v=>v/l); },dt=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],sb=(a,b)=>a.map((v,i)=>v-b[i]),pt=v=>[P[v*3],P[v*3+1],P[v*3+2]],ext=Math.max(...box.hi.map((v,k)=>v-box.lo[k])),C=cams.map(c=>mtv(c.R,-c.t[0],-c.t[1],-c.t[2])),out=[];
+  const near=C.map(c=>Math.hypot(...sb(c,box.lo.map((v,k)=>(v+box.hi[k])/2)))).sort((a,b)=>a-b)[C.length>>1], camY=C.map(c=>c[1]).sort((a,b)=>a-b);
+  const cell=p=>{ const i=Math.floor((p[0]-lo[0])/vx),j=Math.floor((p[1]-lo[1])/vx),k=Math.floor((p[2]-lo[2])/vx); return i<0||j<0||k<0||i>=nx||j>=ny||k>=nz?-1:(k*ny+j)*nx+i; };
+  const clear=(a,b)=>{ const d=sb(b,a),n=Math.ceil(Math.hypot(...d)/vx/.8); for(let i=1;i<n-3;i++){ const q=cell(a.map((v,k)=>v+d[k]*i/n)); if(q>=0&&A[q]>=.12&&D[q]<0)return false; } return true; }; // aからbの手前まで、面に遮られないか
+  for(const L of loops(P,F)){ const V=L.map(q=>pt(q[0])),n=V.length,c=[0,1,2].map(k=>V.reduce((s,p)=>s+p[k],0)/n),a=[0,0,0],nm=[0,0,0],inw=[0,0,0]; let conc=0,edge=0;
+    for(let i=0;i<n;i++){ const p=sb(V[i],c),q=sb(V[(i+1)%n],c); a[0]+=(p[1]*q[2]-p[2]*q[1])/2; a[1]+=(p[2]*q[0]-p[0]*q[2])/2; a[2]+=(p[0]*q[1]-p[1]*q[0])/2; const f=L[i][1]*3,[x,y,z]=[pt(F[f]),pt(F[f+1]),pt(F[f+2])],u=sb(y,x),w=sb(z,x),m=un([u[1]*w[2]-u[2]*w[1],u[2]*w[0]-u[0]*w[2],u[0]*w[1]-u[1]*w[0]]); for(let k=0;k<3;k++){ nm[k]+=m[k]/n; inw[k]+=((x[k]+y[k]+z[k])/3-V[i][k])/n; } conc-=dt(m,un(p))/n; if(V[i].some((v,k)=>(crop||k!==1)&&(v-box.lo[k]<2.5*vx||box.hi[k]-v<2.5*vx)))edge++; }
+    const S=Math.hypot(...a),size=2*Math.sqrt(S/Math.PI),ax=un(a); if(size<Math.max(5*vx,ext*.025)||edge>n*.3)continue;
+    const flat=dt(ax,nm); let kind,dir; if(flat<-.4){ kind='hole'; dir=ax.map(v=>-v); } else if(flat<.4&&conc>.25&&Math.abs(dt(ax,un(inw)))>.2){ kind='pit'; dir=dt(ax,inw)>0?ax:ax.map(v=>-v); } else continue;
+    // 輪の内側の代表点。縁と中央の間に取る
+    const T=[c]; for(let i=0;i<8;i++){ const p=V[Math.floor(i*n/8)]; T.push(p.map((v,k)=>c[k]+(v-c[k])*.6)); }
+    const sees=(e,q,cs)=>T.filter(p=>{ const d=un(sb(e,p)); return dt(d,dir)>cs&&clear(e,p); }).length;
+    let seen=0; cams.forEach((m,i)=>{ const q=T.filter(p=>{ const R=m.R,z=R[6]*p[0]+R[7]*p[1]+R[8]*p[2]+m.t[2]; return z>0&&Math.abs(m.f*(R[0]*p[0]+R[1]*p[1]+R[2]*p[2]+m.t[0])/z)<m.w/2&&Math.abs(m.f*(R[3]*p[0]+R[4]*p[1]+R[5]*p[2]+m.t[1])/z)<m.h/2; }); if(q.length>=5&&sees(C[i],i,.35)>=5)seen++; });
+    let eye=null,best=0; const D0=crop?near:Math.min(near*1.6,ext*.45),N=220; for(let i=0;i<N;i++){ const y=1-2*(i+.5)/N,r=Math.sqrt(1-y*y),t=i*2.39996,d=[r*Math.cos(t),y,r*Math.sin(t)],cs=dt(d,dir); if(cs<.35)continue; for(const k of[.6,.8,1]){ const e=c.map((v,j)=>v+d[j]*D0*k); if(e[1]<box.lo[1]+ext*.05)continue; if(!crop){ const q=cell(e); if(q<0||e.some((v,j)=>v<box.lo[j]+ext*.06||j!==1&&v>box.hi[j]-ext*.06)||A[q]>=.12&&D[q]<.5)continue; }
+      const v=sees(e,-1,.25)/T.length; if(v<.5)continue; const b=Math.min(...C.map(p=>Math.hypot(...sb(p,e))))/D0, tall=crop?0:Math.max(0,e[1]-camY[camY.length-1])/D0, sc=v*v*(.4+.6*cs)*(.35+.65*Math.exp(-b*b*2.5))*Math.exp(-tall*4)*(.8+.2*k); if(sc>best){best=sc;eye=e;} } }
+    const st=Math.max(1,n/120|0); out.push({at:c,size,kind,dir,eye,seen,line:Float32Array.from(V.filter((_,i)=>i%st===0).flat())}); }
+  return out.sort((a,b)=>b.size-a.size).slice(0,8);
+}
+
 /* ---------- まとめ ---------- */
 // views: 深度 pos: 点群 cams/imgs: 元の写真 opt:{res,faces,tex,range} pool: 並列計算
-async function build(views,pos,cams,imgs,opt,say,pool) {
-  const box=region(pos,views,opt.range||1,opt.crop); if(!box)throw new Error('深度不足。');
-  const ext=box.hi.map((v,k)=>v-box.lo[k]), foot=views.map(v=>1/v.f).sort((a,b)=>a-b)[views.length>>1], vx=Math.max(Math.max(...ext)/opt.res,foot*1.2), g={lo:box.lo,vx,nx:Math.ceil(ext[0]/vx)+1,ny:Math.ceil(ext[1]/vx)+1,nz:Math.ceil(ext[2]/vx)+1};
-  say('面を作る',0,`${g.nx}×${g.ny}×${g.nz}の升目`);
-  const lite=views.map(v=>({W:v.W,H:v.H,f:v.f,R:v.R,t:v.t,z:v.z,mask:v.mask,cs:prep(v)})),J=8,jobs=Array.from({length:J},(_,i)=>({kind:'tsdf',views:lite,g,k0:Math.floor(g.nz*i/J),k1:Math.floor(g.nz*(i+1)/J)})), out=await pool(jobs,k=>say('面を作る',k/J*.6,''));
-  const D=new Float32Array(g.nx*g.ny*g.nz),A=new Float32Array(D.length); let o=0; for(const q of out){D.set(q.D,o);A.set(q.A,o);o+=q.D.length;}
-  patch(D,A,g,.12,3); calmD(D,A,g,.12,2); let m=extract(D,A,g,.12); if(m.F.length<300)throw new Error('深度不足。'); say('面を作る',.7,''); m=dropSmall(m.P,m.F,.02); m=fillHoles(m.P,m.F,vx*14); m.P=smooth(m.P,m.F,10); const raw=m.F.length/3; say('面を作る',.8,'');
-  m=simplify(m.P,m.F,opt.faces); say('写真を貼る',.1,`${(m.F.length/3).toLocaleString()}面`);
-  const t=texture(m.P,m.F,cams,imgs,vx*2.5,opt.tex); return{...t,raw,box,base:region(pos,views,1,opt.crop),vx};
+// opt.groups: 撮影のまとまり（写真番号の配列）。範囲はまとまりごとに決めて合わせる。opt.keep: 前回の升目。範囲が広がっても細かさを保つ
+const CELLS=1e7;
+function extent(pos,views,scale,crop,groups) {
+  const gs=(crop&&groups?.length>1?groups.map(g=>views.filter(v=>g.includes(v.id))).filter(v=>v.length>1):[views]), B=gs.map(v=>region(pos,v,1,crop)).filter(Boolean); if(!B.length)return null;
+  const lo=[0,1,2].map(k=>Math.min(...B.map(b=>b.lo[k]))), hi=[0,1,2].map(k=>Math.max(...B.map(b=>b.hi[k]))), c=lo.map((v,k)=>(v+hi[k])/2), h=lo.map((v,k)=>(hi[k]-v)/2*(k===1?Math.max(1,scale):scale)); return{lo:c.map((v,k)=>v-h[k]),hi:c.map((v,k)=>v+h[k])};
 }
-return{build,tsdf,region,prep,extract,simplify,fillHoles,smooth,dropSmall,normals,borders,texture}; })();
+async function build(views,pos,cams,imgs,opt,say,pool) {
+  const box=extent(pos,views,opt.range||1,opt.crop,opt.groups); if(!box)throw new Error('深度不足。');
+  const ext=box.hi.map((v,k)=>v-box.lo[k]), foot=views.map(v=>1/v.f).sort((a,b)=>a-b)[views.length>>1], fit=Math.max(...ext)/opt.res, vx=Math.max(Math.min(fit,opt.keep||fit),foot*1.2,Math.cbrt(ext[0]*ext[1]*ext[2]/CELLS)), grow=Math.max(1,Math.min(2.5,(fit/vx)**2)), g={lo:box.lo,vx,nx:Math.ceil(ext[0]/vx)+1,ny:Math.ceil(ext[1]/vx)+1,nz:Math.ceil(ext[2]/vx)+1};
+  say('面を作る',0,`${g.nx}×${g.ny}×${g.nz}の升目`);
+  // 32枚ずつに分けて足し合わせる。1つのWorkerへ渡す量を、枚数によらず抑えるため
+  const lite=views.map(v=>({W:v.W,H:v.H,f:v.f,R:v.R,t:v.t,z:v.z,mask:v.mask,cs:prep(v)})),J=8,Q=Math.ceil(views.length/32),jobs=[]; for(let q=0;q<Q;q++)for(let i=0;i<J;i++)jobs.push({kind:'tsdf',views:lite.filter((_,n)=>n%Q===q),g,k0:Math.floor(g.nz*i/J),k1:Math.floor(g.nz*(i+1)/J)}); const out=await pool(jobs,k=>say('面を作る',k/jobs.length*.6,''));
+  const D=new Float32Array(g.nx*g.ny*g.nz),A=new Float32Array(D.length); jobs.forEach((b,n)=>{ const o=b.k0*g.nx*g.ny,q=out[n]; for(let i=0;i<q.D.length;i++){ const w=q.A[i]; if(!w)continue; const a=A[o+i]+w; D[o+i]=(D[o+i]*A[o+i]+q.D[i]*w)/a; A[o+i]=a; } out[n]=null; });
+  patch(D,A,g,.12,3); calmD(D,A,g,.12,2); let m=extract(D,A,g,.12); if(m.F.length<300)throw new Error('深度不足。'); say('面を作る',.7,''); m=dropSmall(m.P,m.F,.02); m=fillHoles(m.P,m.F,vx*14); m.P=smooth(m.P,m.F,10); const raw=m.F.length/3; say('面を作る',.8,'');
+  m=simplify(m.P,m.F,opt.faces*grow); const lack=gaps(m.P,m.F,box,cams,g,D,A,opt.crop); say('写真を貼る',.1,`${(m.F.length/3).toLocaleString()}面`);
+  const t=texture(m.P,m.F,cams,imgs,vx*2.5,grow>1.5?Math.max(4096,opt.tex):opt.tex); return{...t,raw,box,base:extent(pos,views,1,opt.crop,opt.groups),vx,gaps:lack};
+}
+return{build,tsdf,region,gaps,loops,prep,extract,simplify,fillHoles,smooth,dropSmall,normals,borders,texture}; })();
 if(typeof module!=='undefined')module.exports=Mesh;
