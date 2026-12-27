@@ -1,5 +1,6 @@
 // 合成サンプル: 蓋の開いた箱（外寸24×12×18cm、板厚0.6cm、底の内面は高さ0.6cm）。中に高さ3cmの積み木。単位cm。
 // 使い方: scene_box 番号 → /tmp/box/番号.ppm と .gt（深度）、.pose（位置3、右3、下3、奥3）。0〜15は低い周回、16〜27は上からの周回
+// 環境変数F35で焦点距離（35mm換算、既定27.7mm）を変える
 // 任意の視点: scene_box 番号 ex ey ez tx ty tz（撮影位置と注視点）
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,7 +23,7 @@ static V nor(V p){int i;float e=.02;return nz(v(map(add(p,v(e,0,0)),&i)-map(sb(p
 static float trace(V o,V d,int*id){float t=0;for(int i=0;i<200;i++){float e=map(add(o,mul(d,t)),id);if(e<.004)return t;t+=e;if(t>400)break;}return -1;}
 static V mixv(V a,V b,float t){return add(mul(a,1-t),mul(b,t));}
 int main(int c,char**a){int k=atoi(a[1]),W=960,H=720;int hi=k>=16;float th=hi?(k-16)*2*M_PI/12+.13:k*2*M_PI/16,ph=(hi?62+4*(k%2):34+5*(k%2))*M_PI/180,R=(hi?50:54)+2*(k%3);
-V o=v(R*sinf(th)*cosf(ph),R*sinf(ph),R*cosf(th)*cosf(ph)),f=nz(sb(v(0,4,0),o));if(c>7){o=v(atof(a[2]),atof(a[3]),atof(a[4]));f=nz(sb(v(atof(a[5]),atof(a[6]),atof(a[7])),o));}V r=nz(cr(f,v(0,1,0))),u=cr(r,f);float F=.80f*W;V L=nz(v(-.5,.9,.45));
+V o=v(R*sinf(th)*cosf(ph),R*sinf(ph),R*cosf(th)*cosf(ph)),f=nz(sb(v(0,4,0),o));if(c>7){o=v(atof(a[2]),atof(a[3]),atof(a[4]));f=nz(sb(v(atof(a[5]),atof(a[6]),atof(a[7])),o));}V r=nz(cr(f,v(0,1,0))),u=cr(r,f);float F=.80f*W*(getenv("F35")?atof(getenv("F35"))/27.692f:1);V L=nz(v(-.5,.9,.45));
 unsigned char*im=malloc(W*H*3);float*Z=malloc(W*H*4);
 #pragma omp parallel for schedule(dynamic,8)
 for(int y=0;y<H;y++)for(int x=0;x<W;x++){V s=v(0,0,0);for(int q=0;q<9;q++){V d=nz(add(f,add(mul(r,(x+(q%3+.5f)/3-W/2.f)/F),mul(u,-(y+(q/3+.5f)/3-H/2.f)/F))));int id;float t=trace(o,d,&id);V C=v(.62,.72,.76);if(q==4)Z[y*W+x]=t<0?0:t*dt(d,f);

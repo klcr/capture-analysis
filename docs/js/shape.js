@@ -6,13 +6,14 @@ const axis=c=>[c.R[6],c.R[7],c.R[8]], center=c=>[0,1,2].map(j=>-(c.R[j]*c.t[0]+c
 
 /* 撮影の定義。対象: 外から一点を囲む。空間: 中から外を見回す */
 const DEF={
-  object:{name:'対象',shots:16,max:28,crop:true,cull:false},
+  object:{name:'物',shots:16,max:28,crop:true,cull:false},
   space:{name:'空間',shots:28,max:48,crop:false,cull:true},
 };
 // 光軸が最も近づく点を求め、各写真がその点を物の距離で見ているかを数える
 function scene(cams,pos,vis){
   const P=cams.map(center),F=cams.map(axis),A=new Float64Array(9),b=[0,0,0]; cams.forEach((_,i)=>{ for(let j=0;j<3;j++)for(let k=0;k<3;k++){ const m=(j===k?1.02:0)-F[i][j]*F[i][k]; A[j*3+k]+=m; b[j]+=m*P[i][k]; } });
-  const x=solve(A,b),dep=cams.map(()=>[]); for(let i=0,n=vis.length,s=Math.max(1,n/4000|0);i<n;i+=s)cams.forEach((_,k)=>{ if(vis[i]>>>k&1)dep[k].push((pos[i*3]-P[k][0])*F[k][0]+(pos[i*3+1]-P[k][1])*F[k][1]+(pos[i*3+2]-P[k][2])*F[k][2]); });
+  const x=solve(A,b),dep=cams.map(()=>[]),far=cams.map(()=>[]); for(let i=0,n=vis.length,s=Math.max(1,n/4000|0);i<n;i+=s)cams.forEach((_,k)=>{ if(vis[i]>>>k&1){ const d=[0,1,2].map(j=>pos[i*3+j]-P[k][j]),z=d[0]*F[k][0]+d[1]*F[k][1]+d[2]*F[k][2]; far[k].push(z); if(z>.94*Math.hypot(...d))dep[k].push(z); } }); // 光軸から20°以内の点で比べる。広角では近くの床が多く写り、全部の点を使うと空間を物と誤る
+  dep.forEach((d,k)=>{ if(d.length<8)dep[k]=far[k]; });
   let ok=0,n=0; cams.forEach((_,k)=>{ if(dep[k].length<8)return; n++; const d=x.map((v,j)=>v-P[k][j]),l=Math.hypot(...d),c=(d[0]*F[k][0]+d[1]*F[k][1]+d[2]*F[k][2])/(l||1),r=l/med(dep[k]); if(c>.9&&r>.45&&r<1.8)ok++; });
   return{kind:n>=3&&ok<n*.6?'space':'object',focus:x,ratio:n?ok/n:1};
 }

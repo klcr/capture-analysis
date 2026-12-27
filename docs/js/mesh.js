@@ -220,13 +220,13 @@ function extent(pos,views,scale,crop,groups) {
   const lo=[0,1,2].map(k=>Math.min(...B.map(b=>b.lo[k]))), hi=[0,1,2].map(k=>Math.max(...B.map(b=>b.hi[k]))), c=lo.map((v,k)=>(v+hi[k])/2), h=lo.map((v,k)=>(hi[k]-v)/2*(k===1?Math.max(1,scale):scale)); return{lo:c.map((v,k)=>v-h[k]),hi:c.map((v,k)=>v+h[k])};
 }
 async function build(views,pos,cams,imgs,opt,say,pool) {
-  const box=extent(pos,views,opt.range||1,opt.crop,opt.groups); if(!box)throw new Error('深度不足。');
+  const box=extent(pos,views,opt.range||1,opt.crop,opt.groups); if(!box)throw new Error('深度が足りない。');
   const ext=box.hi.map((v,k)=>v-box.lo[k]), foot=views.map(v=>1/v.f).sort((a,b)=>a-b)[views.length>>1], fit=Math.max(...ext)/opt.res, vx=Math.max(Math.min(fit,opt.keep||fit),foot*1.2,Math.cbrt(ext[0]*ext[1]*ext[2]/CELLS)), grow=Math.max(1,Math.min(2.5,(fit/vx)**2)), g={lo:box.lo,vx,nx:Math.ceil(ext[0]/vx)+1,ny:Math.ceil(ext[1]/vx)+1,nz:Math.ceil(ext[2]/vx)+1};
   say('面を作る',0,`${g.nx}×${g.ny}×${g.nz}の升目`);
   // 32枚ずつに分けて足し合わせる。1つのWorkerへ渡す量を、枚数によらず抑えるため
   const lite=views.map(v=>({W:v.W,H:v.H,f:v.f,R:v.R,t:v.t,z:v.z,mask:v.mask,cs:prep(v)})),J=8,Q=Math.ceil(views.length/32),jobs=[]; for(let q=0;q<Q;q++)for(let i=0;i<J;i++)jobs.push({kind:'tsdf',views:lite.filter((_,n)=>n%Q===q),g,k0:Math.floor(g.nz*i/J),k1:Math.floor(g.nz*(i+1)/J)}); const out=await pool(jobs,k=>say('面を作る',k/jobs.length*.6,''));
   const D=new Float32Array(g.nx*g.ny*g.nz),A=new Float32Array(D.length); jobs.forEach((b,n)=>{ const o=b.k0*g.nx*g.ny,q=out[n]; for(let i=0;i<q.D.length;i++){ const w=q.A[i]; if(!w)continue; const a=A[o+i]+w; D[o+i]=(D[o+i]*A[o+i]+q.D[i]*w)/a; A[o+i]=a; } out[n]=null; });
-  patch(D,A,g,.12,3); calmD(D,A,g,.12,2); let m=extract(D,A,g,.12); if(m.F.length<300)throw new Error('深度不足。'); say('面を作る',.7,''); m=dropSmall(m.P,m.F,.02); m=fillHoles(m.P,m.F,vx*14); m.P=smooth(m.P,m.F,10); const raw=m.F.length/3; say('面を作る',.8,'');
+  patch(D,A,g,.12,3); calmD(D,A,g,.12,2); let m=extract(D,A,g,.12); if(m.F.length<300)throw new Error('深度が足りない。'); say('面を作る',.7,''); m=dropSmall(m.P,m.F,.02); m=fillHoles(m.P,m.F,vx*14); m.P=smooth(m.P,m.F,10); const raw=m.F.length/3; say('面を作る',.8,'');
   m=simplify(m.P,m.F,opt.faces*grow); const lack=gaps(m.P,m.F,box,cams,g,D,A,opt.crop); say('写真を貼る',.1,`${(m.F.length/3).toLocaleString()}面`);
   const t=texture(m.P,m.F,cams,imgs,vx*2.5,grow>1.5?Math.max(4096,opt.tex):opt.tex); return{...t,raw,box,base:extent(pos,views,1,opt.crop,opt.groups),vx,gaps:lack};
 }

@@ -3,7 +3,8 @@
 // 流れ: 特徴点(SIFT) → 対応付け → 5点法 → カメラ位置の逐次復元 → バンドル調整 → 平面掃引+SGM → 点群統合
 // カメラの式: Xc = R X + t, 画素 = f * d(r) * (Xc.x/Xc.z, Xc.y/Xc.z) + 画像中心
 
-const MESH = typeof importScripts==='function' ? (importScripts('mesh.js','shape.js'), Mesh) : require('./mesh.js');
+const MESH = typeof importScripts==='function' ? (importScripts('mesh.js','shape.js','pano.js'), Mesh) : require('./mesh.js');
+const PANO = typeof importScripts==='function' ? Pano : require('./pano.js');
 const SHAPE = typeof importScripts==='function' ? Shape : require('./shape.js');
 let seed = 1;
 const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
@@ -346,18 +347,20 @@ const FEW=500; // 粗い照合に使う特徴点の数。強い順に並んで�
 const head=f=>({n:Math.min(f.n,FEW),d:f.d.slice(0,Math.min(f.n,FEW)*128)});
 async function reconstruct(imgs, opt, say, pool, prev) {
   const N=imgs.length, n0=prev?prev.F.length:0, F=[...(prev?.F||[]),...await pool(imgs.slice(n0).map(m=>({kind:'sift',g:toGray(m.rgba,m.w,m.h),w:m.w,h:m.h,n:opt.maxFeat})),k=>say('特徴点を検出',k/(N-n0),`${k}/${N-n0}枚`))];
-  const cams=imgs.map((m,i)=>i<n0?{...prev.cams[i]}:{R:[1,0,0,0,1,0,0,0,1],t:[0,0,0],f0:m.f0,on:false}), sh=prev?{...prev.sh}:{g:0,k1:0,k2:0};
   const known=(prev?imgs.slice(0,n0):imgs).every(m=>m.known), from=prev&&!imgs.slice(n0).every(m=>m.known)?n0:undefined, th=known?1.5:2.5;
-  const nrm=F.map((f,i)=>{ const o=[]; for(let k=0;k<f.n;k++)o.push([(f.x[k]-imgs[i].w/2)/cams[i].f0,(f.y[k]-imgs[i].h/2)/cams[i].f0]); return o; });
   const list=[]; for(let i=0;i<N;i++)for(let j=i+1;j<N;j++)if(i<n0?false:N-n0<=8||j-i<=4||!prev&&N-(j-i)<=1)list.push([i,j]);
   if(N>32||prev){ // 離れた写真どうしは、少ない特徴点で粗く照合し、有望な組だけを本照合へ回す
     const H=F.map(head), has=new Set(list.map(p=>p.join())), js=imgs.map((_,j)=>j).slice(Math.max(1,n0)), near=await pool(js.map(j=>({kind:'near',A:H[j],Bs:H.slice(0,j)})),k=>say('写真どうしを照合',.3*k/js.length,`候補 ${k}/${js.length}枚`));
     js.forEach((j,k)=>{ const add=(l,n)=>l.sort((a,b)=>b[0]-a[0]).slice(0,n).forEach(([c,i])=>{ if(c>=5&&!has.has(i+','+j)){has.add(i+','+j);list.push([i,j]);} }), all=near[k].map((c,i)=>[c,i]); add(all.filter(q=>q[1]<n0),6); add(all.filter(q=>q[1]>=n0&&j-q[1]>4),4); }); }
   const found=await pool(list.map(([i,j])=>({kind:'match',A:F[i],B:F[j]})),k=>say('写真どうしを照合',k/list.length,`${k}/${list.length}組`));
+  // 焦点距離の仮定をmul倍して組み立てる
+  const build=mul=>{ seed=1;
+  const cams=imgs.map((m,i)=>i<n0?{...prev.cams[i]}:{R:[1,0,0,0,1,0,0,0,1],t:[0,0,0],f0:m.f0*mul,on:false}), sh=prev?{...prev.sh}:{g:0,k1:0,k2:0};
+  const nrm=F.map((f,i)=>{ const o=[]; for(let k=0;k<f.n;k++)o.push([(f.x[k]-imgs[i].w/2)/cams[i].f0,(f.y[k]-imgs[i].h/2)/cams[i].f0]); return o; });
   const pairs=[...(prev?.pairs||[])], np=pairs.length; list.forEach(([i,j],k)=>{ const m=found[k]; if(m.length<16)return;
     const r=relPose(m.map(q=>nrm[i][q[0]]),m.map(q=>nrm[j][q[1]]),th/Math.sqrt(cams[i].f0*cams[j].f0)); if(!r||r.inl.length<16||r.inl.length<.2*m.length)return;
     pairs.push({i,j,R:r.R,t:r.t,ang:r.ang,front:r.front,m:r.inl.map(q=>m[q])}); });
-  if(pairs.length===np)throw new Error(prev?'接続不可。既存モデルが写る写真から始める。':'共通点なし。隣と7割重ねて撮り直す。');
+  if(pairs.length===np)throw new Error(prev?'できているモデルとつながらない。モデルが写る写真から始める。':'写真どうしがつながらない。隣と7割重ねて撮り直す。');
   // 対応点を全写真でつなぐ
   const off=[0]; F.forEach(f=>off.push(off[off.length-1]+f.n)); const par=new Int32Array(off[N]).map((_,i)=>i);
   const find=a=>{ while(par[a]!==a){par[a]=par[par[a]];a=par[a];} return a; };
@@ -392,7 +395,7 @@ async function reconstruct(imgs, opt, say, pool, prev) {
   for(const p of pairs.slice(0,6)){ cams.forEach(c=>c.on=false); tracks.forEach(T=>{T.X=null;T.obs=[];}); Object.assign(sh,{g:0,k1:0,k2:0});
     cams[p.i].R=[1,0,0,0,1,0,0,0,1]; cams[p.i].t=[0,0,0]; cams[p.j].R=p.R; cams[p.j].t=p.t.slice(); cams[p.i].on=cams[p.j].on=true;
     triAll(4,1); if(live().length>=20){ok=true;break;} }
-  if(!ok)throw new Error('視差不足。立ち位置を変えて撮り直す。');
+  if(!ok)throw new Error('立ち位置が変わっていない。歩いて位置を変えながら撮り直す。');
   ba(15,2); prune(4); triAll(4,1); }
   const fail=new Map();
   for(;;){ say('カメラ位置を復元',(non-n0)/(N-n0),`${non}/${N}枚`);
@@ -402,12 +405,17 @@ async function reconstruct(imgs, opt, say, pool, prev) {
     const rots=pairs.flatMap(p=>p.i===bi&&cams[p.j].on?[mm(tr(p.R),cams[p.j].R)]:p.j===bi&&cams[p.i].on?[mm(p.R,cams[p.i].R)]:[]), good=resect(c,sh,cor,rots);
     if(good<12||good<.3*cor.length){ fail.set(bi,non); continue; }
     c.on=true; non++; reobs(); triAll(4,1.5); if(!prev&&(non<=16||non>=full*1.25)){ ba(8,2); full=non; } else local(bi); prune(4); }
-  if(prev&&!cams.some((c,i)=>i>=n0&&c.on))throw new Error('接続不可。既存モデルが写る写真から始める。');
+  if(prev&&!cams.some((c,i)=>i>=n0&&c.on))throw new Error('できているモデルとつながらない。モデルが写る写真から始める。');
   say('全体を調整',.3,''); triAll(4,1.5); reobs(); ba(25,1.5); prune(2.5); triAll(2.5,1.5); say('全体を調整',.7,''); ba(25,1); prune(2);
-  const P=live(); if(P.length<20)throw new Error('対応点不足。模様のある面を、重なりを増やして撮り直す。');
+  const P=live(); if(P.length<20)throw new Error('手がかりになる模様が足りない。模様のある面を、重なりを増やして撮り直す。');
   let e=0,n=0; for(const T of P)for(const o of T.obs){ const q=project(cams[o[0]],sh,T.X); e+=(q[0]-o[1])**2+(q[1]-o[2])**2; n++; }
   if(prev)align(cams,P,prev.cams); for(const c of cams)delete c.f1;
-  return { cams, sh, pts:P, rms:Math.sqrt(e/n), feats:F.map(f=>f.n), pairs:pairs.length, F, plist:pairs, tk, tracks };
+  return { cams, sh, pts:P, rms:Math.sqrt(e/n), feats:F.map(f=>f.n), pairs:pairs.length, F, plist:pairs, tk, tracks }; };
+  // 焦点距離が不明なまま広角や望遠で撮ると、26mmの仮定から始めた計算は、途中で写真を落とすか、全部つながっても歪んだ形で落ち着く。
+  // 1割を超えて落ちるか、画素の誤差が大きいときは、別の仮定からもやり直す。つながった枚数がほぼ同じなら、誤差の小さい方を採る
+  let best=null, err=null; const count=r=>r.cams.filter(c=>c.on).length, fine=r=>count(r)>=.9*N&&r.rms<.6;
+  for(const mul of known||prev?[1]:[1,1.4,.7,1.9,.5]){ if(mul!==1)say('カメラ位置を復元',.5,'焦点距離を変えて再計算'); try{ const r=build(mul),a=best?count(best):0,b=count(r); if(!best||b>a*1.08||b>=a*.92&&r.rms<best.rms)best=r; }catch(e){ err||=e; } if(best&&fine(best))break; }
+  if(!best)throw err; return best;
 }
 
 /* ---------- 深度 (平面掃引 + SGM) ---------- */
@@ -488,8 +496,10 @@ async function dense(rec, imgs, opt, say, pool, old={}) {
 }
 
 // 並列に回せる仕事。画面側が複数の Worker に配る
-const work=j=>j.kind==='sift'?sift(j.g,j.w,j.h,j.n):j.kind==='match'?match(j.A,j.B):j.kind==='near'?j.Bs.map(B=>match(j.A,B).length):j.kind==='tsdf'?MESH.tsdf(j):depthMap(j.V,j.nbs,j.a,j.b,j.D);
+const work=j=>j.kind==='sift'?sift(j.g,j.w,j.h,j.n):j.kind==='match'?match(j.A,j.B):j.kind==='near'?j.Bs.map(B=>match(j.A,B).length):j.kind==='warp'?PANO.warp(j):j.kind==='tsdf'?MESH.tsdf(j):depthMap(j.V,j.nbs,j.a,j.b,j.D);
 // 判定では1枚を1ビットで表すため、32枚を超えたら均等に選ぶ。写真の番号→ビットの番号
+// 360°写真。位置が変わらないので、奥行きは求めず向きだけを解く
+const pano=(imgs,opt,say,pool)=>PANO.run(imgs,opt,say,pool,{toGray,shrink:resizeRGBA,chol:cholSolve});
 const pick32=on=>{ const m=new Map(),n=Math.min(32,on.length); for(let k=0;k<n;k++)m.set(on[Math.floor(k*on.length/n)],k); return m; };
 // 深度の点と視線からくぼみを調べる。撮影中は粗い深度で、本計算では本来の深度で行う
 function findRecess(rec, views) {
@@ -536,6 +546,7 @@ if (typeof self!=='undefined' && typeof document==='undefined' && typeof postMes
     if(m.results)return wait.res(m.results);
     if(m.locate){ let p=null; try{ p=locate(st,m.locate); }catch{} return postMessage({type:'pose',pose:p,t:m.t}); }
     if(m.remesh){ try{ postMessage({type:'mesh',mesh:await st.remesh(m.remesh)}); }catch(err){ postMessage({type:'mesh',why:err.message}); } return; }
+    if(m.opt.pano){ try{ const r=await pano(m.imgs,m.opt,say,pool); postMessage(r,[r.px.buffer]); }catch(err){ postMessage({type:'error',msg:err.message}); } return; }
     try{ st=await run(m.imgs,m.opt,say,q=>postMessage(q),pool,m.add?st:null); }catch(err){ postMessage({type:m.add?'refused':'error',msg:err.message}); } };
 }
-if (typeof module!=='undefined') module.exports={run,work,locate};
+if (typeof module!=='undefined') module.exports={run,work,locate,pano};

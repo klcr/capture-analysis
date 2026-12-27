@@ -1,0 +1,5 @@
+// 360°写真の合成サンプルを描く。node tools/pano_sample.js 描画の実行ファイル 出力先 [位置のずれcm] [焦点距離35mm換算]
+// 部屋の中央付近で向きだけを変えて撮った想定。向きに±3°、位置に数cm、露出に±15%のばらつきを与え、正解を poses.json に残す
+const{execFileSync}=require('child_process'),fs=require('fs'),P=require('../docs/js/pano.js'),[,,exe,out,off='2',f35='27.692']=process.argv; let s=11; const r=()=>((s=(s*1664525+1013904223)>>>0)/4294967296-.5)*2;
+const fov=n=>2*Math.atan(n/5*43.267/2/f35)*180/Math.PI,id=600+Math.round(f35)*1000+Math.round(off*200); process.env.F35=f35; fs.mkdirSync(out,{recursive:true}); fs.mkdirSync('/tmp/room',{recursive:true}); const list=P.targets(fov(3),fov(4)).map((t,i)=>({yaw:t.yaw+3*r(),pit:Math.max(-88,Math.min(88,t.pit+3*r())),roll:2*r(),at:[-10+off*r(),150+off*r(),10+off*r()],ev:1+.15*r()}));
+list.forEach((q,i)=>{ execFileSync(exe,[id+i,q.yaw,q.pit,q.roll,...q.at,q.ev].map(String)); execFileSync('convert',[`/tmp/room/${id+i}.ppm`,'-quality','86',`${out}/${i+1}.jpg`]); }); fs.writeFileSync(`${out}/poses.json`,JSON.stringify(list.map(q=>[q.yaw,q.pit,q.roll].map(v=>+v.toFixed(3))))); console.log(list.length);

@@ -1,5 +1,6 @@
 # pip install playwright && playwright install chromium ; python3 test/browser.py [URL]
-# 模擬撮影、カメラ撮影の開始と誘導、箱（斜め上16枚→カメラで底を補完）、部屋（一周→写真で床の穴を補完）を検査する
+# 引数は[URL] [検査の名前をコンマで区切ったもの]。名前は camera demo box room pano18 pano40
+# 模擬撮影、360°写真（サンプルの合成と、広角・望遠寄りの仮想カメラでの撮影）、カメラ撮影の開始と誘導、箱（斜め上16枚→カメラで底を補完）、部屋（一周→写真で床の穴を補完）を検査する
 import asyncio, functools, http.server, json, os, pathlib, struct, sys, tempfile, threading
 from playwright.async_api import async_playwright
 root=pathlib.Path(__file__).resolve().parent.parent
@@ -15,23 +16,25 @@ WALK='''()=>{ const C=__C,keep=[C.pose,C.at,C.found],out=[]; for(const c of __S.
   for(;n<150;n++){ C.pose={R,t:[0,1,2].map(i=>-(R[i*3]*o[0]+R[i*3+1]*o[1]+R[i*3+2]*o[2]))}; w=C.guide(); if(w.startsWith('目標'))break; const s=/^(右|前|上|下を)/.test(w)&&!w.startsWith('上を')?1:-1; if(w.includes('向く'))turn(/右|左/.test(w)?0:1,s); else if(/^[右左]へ/.test(w))go(row(0),s); else if(/げる/.test(w))go([0,1,0],w.startsWith('上')?1:-1); else go(row(2).map((v,k)=>k===1?0:v),s); } out.push(n); } [C.pose,C.at,C.found]=keep; return out; }'''
 IDLE='!__S.busy&&document.getElementById("prog").hidden'
 async def page(b,url,**k):
-    g=await b.new_page(viewport={'width':390,'height':844},**k); g.errs=[]; g.on('pageerror',lambda e:g.errs.append(str(e))); await g.goto(url); return g
+    g=await b.new_page(viewport={'width':390,'height':844},**k); g.errs=[]; g.on('pageerror',lambda e:g.errs.append(f'{e} {e.stack}')); await g.goto(url); return g
 async def end(g):
     assert await g.evaluate('document.documentElement.scrollWidth<=innerWidth'),'横スクロールが出る'; assert not g.errs,g.errs
+async def open_(g,i,q='0'):  # メニューから設定を変え、デモを開く
+    await g.click('#bMenu'); await g.click('#bSet'); await g.select_option('#q',q); await g.click('#shX'); await g.click('#bMenu'); await g.click(i)
 async def save(g,i):
     async with g.expect_download() as d: await g.click(i)
     return pathlib.Path(await (await d.value).path()).read_bytes()
 async def demo(b,url):
-    g=await page(b,url); await g.click('#bSet'); await g.select_option('#q','0'); await g.click('#shX'); await g.click('#demo')
+    g=await page(b,url); await open_(g,'#demo')
     await g.wait_for_function(DONE,timeout=180000); await g.click('[data-o=info]'); cams=await g.inner_text('#rC'); note=await g.inner_text('#fN'); print(cams,note,sep='\n')
-    a,n=map(int,cams.split('/')); assert a>=n*.8; assert '縮尺: 加速度から確定' in note; assert await g.inner_text('#rK')=='対象' and not await g.evaluate('!!__S.info.recess')
+    a,n=map(int,cams.split('/')); assert a>=n*.8; assert '実寸: 加速度から求めた' in note; assert await g.inner_text('#rK')=='物' and not await g.evaluate('!!__S.info.recess')
     await g.click('[data-o=save]'); z=await save(g,'#ply'); print('PLY zip',len(z)); assert len(z)>1e5
     m=await save(g,'#glb'); assert m[:4]==b'glTF' and struct.unpack('<I',m[8:12])[0]==len(m); j=json.loads(m[20:20+struct.unpack('<I',m[12:16])[0]]); f=j['accessors'][3]['count']//3; print('GLB',len(m),f,'面'); assert f>5000 and j['images']
     await end(g)
 # 偽カメラに、箱を上から一周して撮った写真を順に流す。継ぎ足しの誘導から統合までを通す
 async def box(b,url):
-    g=await page(b,url,permissions=['camera']); await g.click('#bSet'); await g.select_option('#q','0'); await g.click('#shX'); await g.click('#bLoad'); await g.click('#sampleB')
-    await g.wait_for_function(DONE,timeout=240000); assert await g.evaluate('!!__S.mesh'),await g.inner_text('#err'); assert '未撮影' in await g.inner_text('#err'); a=await g.evaluate('({s:__S.scale,g:__S.mesh.gaps.map(g=>[g.kind,g.size*__S.scale,g.seen,!!g.eye])})'); print('箱 欠落',a['g']); assert a['g'] and a['g'][0][1]>8 and a['g'][0][3]
+    g=await page(b,url,permissions=['camera']); await open_(g,'#sampleB')
+    await g.wait_for_function(DONE,timeout=240000); assert await g.evaluate('!!__S.mesh'),await g.inner_text('#err'); assert '底が写っていない' in await g.inner_text('#err'); a=await g.evaluate('({s:__S.scale,g:__S.mesh.gaps.map(g=>[g.kind,g.size*__S.scale,g.seen,!!g.eye])})'); print('箱 欠落',a['g']); assert a['g'] and a['g'][0][1]>8 and a['g'][0][3]
     await g.click('[data-o=add]'); await g.click('#gaps button'); await g.click('#shoot'); await g.wait_for_function('__C.on&&__C.found>0&&__C.goal',timeout=60000); assert await g.is_visible('#goal'); w=await g.evaluate(WALK); print('誘導に従った手数',w); assert max(w)<150
     await g.evaluate("()=>{ window.__cue=new Set(); const c=document.getElementById('cue'),f=()=>__cue.add(c.textContent.replace(/[\\d.]+ ?cm/,'').trim()); f(); new MutationObserver(f).observe(c,{childList:true}); }")
     for _ in range(40):
@@ -40,16 +43,16 @@ async def box(b,url):
     cue=await g.evaluate('[...__cue]'); print('誘導',cue); assert any(k in t for t in cue for k in('右','左','前','後','上','下','目標'))
     await g.click('#rec'); await g.wait_for_function(IDLE+'&&__S.photos.length>16',timeout=240000); print('箱',await g.inner_text('#err'),await g.inner_text('#rC') or await g.evaluate("document.getElementById('rC').textContent")); r=await g.evaluate(DEPTH); print(f"箱の内側の深さ {r['depth']:.2f}cm（正解11.4cm） 口をふさぐ点 {r['above']}"); assert abs(r['depth']-11.4)<.6 and r['above']==0 and r['n']>5
     assert await g.evaluate('__S.scale')==a['s'] and not any(q[1]>8 for q in await g.evaluate('__S.mesh.gaps.map(g=>[0,g.size*__S.scale])'))
-    await g.click('[data-o=info]'); t=await g.inner_text('#rR'); print(t); assert '撮影済み' in t and await g.inner_text('#rK')=='対象'
+    await g.click('[data-o=info]'); t=await g.inner_text('#rR'); print(t); assert '内側まで写っている' in t and await g.inner_text('#rK')=='物'
     # 関係の無い写真は統合せず、モデルを変えない
-    n=await g.evaluate('[__S.photos.length,__S.mesh.idx.length]'); await g.evaluate("async()=>{ const d=new DataTransfer(); for(let i=1;i<4;i++)d.items.add(new File([await(await fetch(`room/${i}.jpg`)).blob()],i+'.jpg',{type:'image/jpeg'})); const f=document.getElementById('files2'); f.files=d.files; f.dispatchEvent(new Event('change')); }"); await g.wait_for_function("document.getElementById('err').textContent.includes('接続不可')&&"+IDLE,timeout=90000); assert n==await g.evaluate('[__S.photos.length,__S.mesh.idx.length]'); print('無関係の写真:',await g.inner_text('#err'))
+    n=await g.evaluate('[__S.photos.length,__S.mesh.idx.length]'); await g.evaluate("async()=>{ const d=new DataTransfer(); for(let i=1;i<4;i++)d.items.add(new File([await(await fetch(`room/${i}.jpg`)).blob()],i+'.jpg',{type:'image/jpeg'})); const f=document.getElementById('files2'); f.files=d.files; f.dispatchEvent(new Event('change')); }"); await g.wait_for_function("document.getElementById('err').textContent.includes('つながらない')&&"+IDLE,timeout=90000); assert n==await g.evaluate('[__S.photos.length,__S.mesh.idx.length]'); print('無関係の写真:',await g.inner_text('#err'))
     await g.click('[data-o=range]'); await g.evaluate("()=>{const r=document.getElementById('rng');r.value=60;r.oninput()}"); v=await g.evaluate('__S.mesh.vx'); await g.click('#redo'); await g.wait_for_function('!__S.busy',timeout=90000); assert await g.evaluate('__S.mesh.vx')<=v
     for t in '5324': await g.click(f'#tabs [data-n="{t}"]')
     await end(g)
 # 部屋の内寸(cm)。面の頂点の端から2%の位置の差で測る。写真に天井は無く、写るのは高さ約210cmまで。それを超えたら、見ていない面を作っている
 SIZE='()=>{ const k=__S.scale,P=__S.mesh.pos; return[0,1,2].map(j=>{ const a=[]; for(let i=j;i<P.length;i+=3)a.push(P[i]*k); a.sort((x,y)=>x-y); return a[a.length*.98|0]-a[a.length*.02|0]; }); }'
 async def room(b,url):
-    g=await page(b,url); await g.click('#bSet'); await g.select_option('#q','0'); await g.click('#shX'); await g.click('#bLoad'); await g.click('#sampleR')
+    g=await page(b,url); await open_(g,'#sampleR')
     await g.wait_for_function(DONE,timeout=300000); assert await g.evaluate('!!__S.mesh'),await g.inner_text('#err'); await g.click('[data-o=info]'); assert await g.inner_text('#rK')=='空間'; x,y,z=await g.evaluate(SIZE); w,d=max(x,z),min(x,z); print('部屋 空間',await g.inner_text('#rC'),f'水平 {w:.0f}×{d:.0f}cm（正解400×300cm）',f'高さ {y:.0f}cm（天井240cmは写っていない）'); assert abs(w-400)<15 and abs(d-300)<15 and 150<y<215
     hole='()=>__S.mesh.gaps.filter(g=>g.kind==="hole"&&g.dir[1]>.9&&g.size*__S.scale>100).length'; assert await g.evaluate(hole)==1; await g.click('[data-o=add]'); await g.click('#more'); await g.wait_for_function(IDLE+'&&__S.photos.length>32',timeout=240000); print('部屋',await g.inner_text('#err')); assert await g.evaluate(hole)==0; assert await g.evaluate('__S.mesh.gaps.some(g=>g.dir[1]<-.9)'),'写していない天井は欠落のまま残す'; await end(g)
 async def camera(b,url):
@@ -58,13 +61,26 @@ async def camera(b,url):
     for s,c in[("__C.recess={need:54,done:false,at:[0,0,0]};__C.liveN=1e9",'54°以上'),("__C.recess=null;__C.kind='space'",'空間')]:
         await g.evaluate(s); await g.evaluate("c=>{ window.__cue=[]; new MutationObserver(()=>__cue.push(document.getElementById('cue').textContent)).observe(document.getElementById('cue'),{childList:true,characterData:true,subtree:true}); __cue.push(document.getElementById('cue').textContent); }",c); await g.wait_for_function('c=>__cue.some(t=>t.includes(c))',arg=c,timeout=15000)
     await g.click('#bQuit'); assert await g.is_visible('#intro') and not await g.evaluate('__C.on||!!__C.stream'); print('撮影の開始、くぼみと空間の誘導、追加、破棄: OK'); await end(g)
+# 360°写真。サンプルを合成して保存し、その中に焦点距離f35のカメラを置いて、画面の指示の言葉だけを頼りに撮り直す
+ANG="async()=>{ const T=await(await fetch('pano/poses.json')).json(),R=__S.pano.Rs,t=T.map(a=>Pano.face(...a)),G=Pano.mm(Pano.tr(t[0]),R[0]); return Math.max(...R.map((r,i)=>Pano.angle(Pano.mm(t[i],G),r))); }"
+PEND="__S.pano&&!__S.busy||!document.getElementById('err').hidden"
+async def pano(b,url,f35):
+    g=await page(b,url); await open_(g,'#sampleP'); await g.wait_for_function(PEND,timeout=120000); assert await g.evaluate('!!__S.pano'),await g.inner_text('#err')
+    out=lambda:g.evaluate("['pC','pN','pS','pF','pE','pL'].map(i=>document.getElementById(i).textContent)"); r=await out(); e=await g.evaluate(ANG); print('360°サンプル',r,f'向きの誤差 最大{e:.2f}°（正解の焦点距離27.7mm）'); assert r[:4]==['100%','31/31','4096×2048','28mm'] and e<2
+    await g.click('[data-o=psave]'); j=await save(g,'#pSave'); assert j[:2]==b'\xff\xd8' and b'ProjectionType="equirectangular"' in j[:4000] and b'FullPanoWidthPixels="4096"' in j[:4000]; assert await g.evaluate("async a=>{ const b=await createImageBitmap(new Blob([new Uint8Array(a)])); return b.width===4096&&b.height===2048; }",list(j)); print('360° JPEG',len(j))
+    await g.click('#tabsP [data-n="7"]'); await g.click('#tabsP [data-n="6"]')
+    await g.evaluate((root/'test/vcam.js').read_text(),f35); await g.evaluate('__S.pano=null'); await g.click('#bBack'); assert await g.get_attribute('#mode [data-m=pano]','aria-pressed')=='true'; await g.click('#rec')
+    await g.wait_for_function('__C.tg&&__C.tg.length&&__C.tg.every(q=>q.ok)',timeout=150000); n=await g.evaluate('__C.kf.length'); await g.click('#rec'); await g.evaluate('clearInterval(__vc)')
+    await g.wait_for_function(PEND,timeout=150000); assert await g.evaluate('!!__S.pano'),await g.inner_text('#err'); r=await out(); print(f'360°撮影 {f35}mm 自動撮影{n}枚',r); assert int(r[0][:-1])>=98 and abs(int(r[3][:-2])/f35-1)<.05; await end(g)
 async def main():
-    url=sys.argv[1] if len(sys.argv)>1 else None
+    url=sys.argv[1] if len(sys.argv)>1 and sys.argv[1] else None
     if not url:
         s=http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(H,directory=str(root/'docs'))); threading.Thread(target=s.serve_forever,daemon=True).start(); url=f'http://localhost:{s.server_port}/repo/'
     async with async_playwright() as p:
         arg=['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']; b=await p.chromium.launch(executable_path=os.environ.get('CHROME'),args=arg); film=tempfile.NamedTemporaryFile(suffix='.mjpeg')
         for i in range(17,29): film.write((root/f'docs/box/{i}.jpg').read_bytes()*10)
         film.flush(); b2=await p.chromium.launch(executable_path=os.environ.get('CHROME'),args=arg+['--use-file-for-fake-video-capture='+film.name])
-        await camera(b,url); await asyncio.gather(demo(b,url),box(b2,url),room(b,url)); await b.close(); await b2.close(); print('OK')
+        T={'camera':lambda:camera(b,url),'demo':lambda:demo(b,url),'box':lambda:box(b2,url),'room':lambda:room(b,url),'pano18':lambda:pano(b,url,18),'pano40':lambda:pano(b,url,40)}; want=sys.argv[2].split(',') if len(sys.argv)>2 else list(T)
+        for k in(['camera'],['demo','box','room'],['pano18','pano40']): await asyncio.gather(*[T[n]() for n in k if n in want])  # カメラの検査は時間に敏感なので、重い計算と並べない
+        await b.close(); await b2.close(); print('OK')
 asyncio.run(main())
