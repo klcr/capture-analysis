@@ -550,4 +550,4 @@ if (typeof self!=='undefined' && typeof document==='undefined' && typeof postMes
     if(m.opt.pano){ try{ const r=await pano(m.imgs,{...m.opt,load:(i,max)=>new Promise(ok=>{ photo=ok; postMessage({type:'need',i,max}); }),strip:q=>postMessage({type:'strip',...q},[q.px.buffer])},say,pool); postMessage(r,[r.px.buffer,r.jpg.buffer]); }catch(err){ postMessage({type:'error',msg:err.message}); } return; }
     try{ st=await run(m.imgs,m.opt,say,q=>postMessage(q),pool,m.add?st:null); }catch(err){ postMessage({type:m.add?'refused':'error',msg:err.message}); } };
 }
-if (typeof module!=='undefined') module.exports={run,work,locate,pano};
+if (typeof module!=='undefined') module.exports={run,work,locate,pano,chol:cholSolve};
