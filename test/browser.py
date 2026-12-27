@@ -40,7 +40,7 @@ async def box(b,url):
     for _ in range(40):
         await g.wait_for_timeout(1000); await g.click('#add')
         if await g.evaluate('__C.kf.length>=11'): break
-    cue=await g.evaluate('[...__cue]'); print('誘導',cue); assert any(k in t for t in cue for k in('右','左','前','後','上','下','目標'))
+    h=await g.evaluate('__C.ahead'); print('撮り足し中に進んだ計算',h); assert h and h['n']>0; cue=await g.evaluate('[...__cue]'); print('誘導',cue); assert any(k in t for t in cue for k in('右','左','前','後','上','下','目標'))
     await g.click('#rec'); await g.wait_for_function(IDLE+'&&__S.photos.length>16',timeout=240000); print('箱',await g.inner_text('#err'),await g.inner_text('#rC') or await g.evaluate("document.getElementById('rC').textContent")); r=await g.evaluate(DEPTH); print(f"箱の内側の深さ {r['depth']:.2f}cm（正解11.4cm） 口をふさぐ点 {r['above']}"); assert abs(r['depth']-11.4)<.6 and r['above']==0 and r['n']>5
     assert await g.evaluate('__S.scale')==a['s'] and not any(q[1]>8 for q in await g.evaluate('__S.mesh.gaps.map(g=>[0,g.size*__S.scale])'))
     await g.click('[data-o=info]'); t=await g.inner_text('#rR'); print(t); assert '内側まで写っている' in t and await g.inner_text('#rK')=='物'
@@ -98,8 +98,8 @@ async def pano(b,url,f35):
     await g.evaluate((root/'test/vcam.js').read_text(),f35); await g.evaluate('__S.pano=null'); await g.click('#bBack'); assert await g.get_attribute('#mode [data-m=pano]','aria-pressed')=='true'; await g.click('#rec')
     # 揺れている間は撮らず、止まると撮る
     await g.wait_for_function('__C.kf.length>=2',timeout=30000); await g.evaluate('__jig=true'); await g.wait_for_function('__C.shake>25',timeout=8000); n=await g.evaluate('__C.kf.length'); await g.wait_for_function("document.getElementById('cue').textContent==='揺れている / 止める'",timeout=15000); await g.wait_for_timeout(1500); assert await g.evaluate('__C.kf.length')==n; await g.evaluate('__jig=false'); await g.wait_for_function('n=>__C.kf.length>n',arg=n,timeout=8000); print('揺れている間は撮らない: OK')
-    await g.wait_for_function('__C.tg&&__C.tg.length&&__C.tg.every(q=>q.ok)',timeout=150000); n=await g.evaluate('__C.kf.length'); await g.click('#rec'); await g.evaluate('clearInterval(__vc)')
-    await g.wait_for_function(PEND,timeout=150000); assert await g.evaluate('!!__S.pano'),await g.inner_text('#err'); r=await out(); print(f'360°撮影 {f35}mm 自動撮影{n}枚',r); assert int(r[0][:-1])>=98 and abs(int(r[3][:-2])/f35-1)<.05; await end(g)
+    await g.wait_for_function('__C.tg&&__C.tg.length&&__C.tg.every(q=>q.ok)',timeout=150000); n=await g.evaluate('__C.kf.length'); a=await g.evaluate('[__C.ahead,__C.map.z.filter(v=>v>0).length/__C.map.z.length]'); print('撮影中に進んだ計算',a[0],f'小さな全景 {a[1]:.0%}'); assert a[0]['n']>=n*3 and a[1]>.95; t=await g.evaluate("()=>{ window.__st=[]; new MutationObserver(()=>{ const s=document.getElementById('stageN').textContent; if(__st.at(-1)?.[0]!==s)__st.push([s,performance.now()|0]); }).observe(document.getElementById('stageN'),{childList:true}); }"); await g.click('#rec'); await g.evaluate('clearInterval(__vc)')
+    await g.wait_for_function(PEND,timeout=150000); assert await g.evaluate('!!__S.pano'),await g.inner_text('#err'); r=await out(); print(f'360°撮影 {f35}mm 自動撮影{n}枚',r,'秒',await g.evaluate("__st.map((q,i)=>i?q[1]-__st[i-1][1]:0).join()+' '+__st.map(q=>q[0]).join()")); assert int(r[0][:-1])>=98 and abs(int(r[3][:-2])/f35-1)<.05; await end(g)
 async def main():
     url=sys.argv[1] if len(sys.argv)>1 and sys.argv[1] else None
     if not url:

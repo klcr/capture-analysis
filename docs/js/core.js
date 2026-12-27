@@ -160,7 +160,16 @@ function sift(gray, w0, h0, maxN) {
   const n=X.length, all=new Uint8Array(n*128); desc.forEach((d,i)=>all.set(d,i*128));
   return { n, x:Float32Array.from(X), y:Float32Array.from(Y), d:all };
 }
-function match(A, B) {
+// 照合の内側。SIMDが使える端末では約10倍速い。中身は tools/match_wasm.js
+const SIMD='AGFzbQEAAAABDQFgCX9/f39/f39/fwACCAEBZQFtAgABAwIBAAcFAQFmAAAKtwQBtAQDCH8BewF/A0AgACAJQQh0aiELIAQgCUECdGooAgAhEkGAlOvcAyENQYCU69wDIQ5BfyEPQQAhCiACIQwDQCAL/QAEACAM/QAEAP26ASAL/QAEECAM/QAEEP26Af2uASAL/QAEICAM/QAEIP26Af2uASAL/QAEMCAM/QAEMP26Af2uASAL/QAEQCAM/QAEQP26Af2uASAL/QAEUCAM/QAEUP26Af2uASAL/QAEYCAM/QAEYP26Af2uASAL/QAEcCAM/QAEcP26Af2uASAL/QAEgAEgDP0ABIAB/boB/a4BIAv9AASQASAM/QAEkAH9ugH9rgEgC/0ABKABIAz9AASgAf26Af2uASAL/QAEsAEgDP0ABLAB/boB/a4BIAv9AATAASAM/QAEwAH9ugH9rgEgC/0ABNABIAz9AATQAf26Af2uASAL/QAE4AEgDP0ABOAB/boB/a4BIAv9AATwASAM/QAE8AH9ugH9rgEhESARIBEgEf0NCAkKCwwNDg8AAQIDBAUGB/2uASERIBIgBSAKQQJ0aigCAGogEf0bACAR/RsBakEBdGshECAQIAcgCkECdGooAgBIBEAgByAKQQJ0aiAQNgIAIAggCkECdGogCTYCAAsgECAOSARAIBAgDUgEQCANIQ4gECENIAohDwUgECEOCwsgDEGAAmohDCAKQQFqIgogA0gNAAsgBiAPNgIAIAYgDTYCBCAGIA42AgggBkEMaiEGIAlBAWoiCSABSA0ACws=';
+let wa; const simd=()=>{ if(wa===undefined)try{ const mem=new WebAssembly.Memory({initial:1}),f=new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(atob(SIMD),c=>c.charCodeAt(0))),{e:{m:mem}}).exports.f; wa={mem,f}; }catch{ wa=null; } return wa; };
+function matchFast(A, B) {
+  const w=wa,na=A.n,nb=B.n,b=na*256,A2=b+nb*256,B2=A2+na*4,out=B2+nb*4,cb=out+na*12,ci=cb+nb*4,need=ci+nb*4-w.mem.buffer.byteLength; if(need>0)w.mem.grow(Math.ceil(need/65536));
+  const h=new Int16Array(w.mem.buffer),v=new Int32Array(w.mem.buffer); for(const[F,o,l]of[[A,0,A2],[B,b,B2]]){ h.set(F.n*128===F.d.length?F.d:F.d.subarray(0,F.n*128),o/2); for(let i=0;i<F.n;i++){ let s=0; for(let k=i*128;k<i*128+128;k++)s+=F.d[k]*F.d[k]; v[l/4+i]=s; } }
+  v.fill(1e9,cb/4,cb/4+nb); v.fill(-1,ci/4,ci/4+nb); w.f(0,na,b,nb,A2,B2,out,cb,ci); const r=[]; for(let i=0,o=out/4;i<na;i++,o+=3){ const j=v[o]; if(j>=0&&v[ci/4+j]===i&&v[o+1]<.64*v[o+2])r.push([i,j]); } return r;
+}
+function match(A, B) { if(!A.n||!B.n)return []; if(simd())return matchFast(A,B); return matchSlow(A,B); }
+function matchSlow(A, B) {
   const a=A.d, b=B.d, best=new Int32Array(A.n).fill(-1), b1=new Int32Array(A.n), b2=new Int32Array(A.n);
   const cb=new Int32Array(B.n).fill(1e9), ci=new Int32Array(B.n).fill(-1);
   for (let i=0;i<A.n;i++) {
@@ -346,13 +355,13 @@ function locate(st, img) {
 const FEW=500; // 粗い照合に使う特徴点の数。強い順に並んでいる
 const head=f=>({n:Math.min(f.n,FEW),d:f.d.slice(0,Math.min(f.n,FEW)*128)});
 async function reconstruct(imgs, opt, say, pool, prev) {
-  const N=imgs.length, n0=prev?prev.F.length:0, F=[...(prev?.F||[]),...await pool(imgs.slice(n0).map(m=>({kind:'sift',g:toGray(m.rgba,m.w,m.h),w:m.w,h:m.h,n:opt.maxFeat})),k=>say('特徴点を検出',k/(N-n0),`${k}/${N-n0}枚`))];
+  const N=imgs.length, n0=prev?prev.F.length:0, F=[...(prev?.F||[]),...await pool(imgs.slice(n0).map(m=>({key:m.id&&`s${m.id}:${m.w}x${m.h}`,kind:'sift',g:toGray(m.rgba,m.w,m.h),w:m.w,h:m.h,n:opt.maxFeat})),k=>say('特徴点を検出',k/(N-n0),`${k}/${N-n0}枚`))];
   const known=(prev?imgs.slice(0,n0):imgs).every(m=>m.known), from=prev&&!imgs.slice(n0).every(m=>m.known)?n0:undefined, th=known?1.5:2.5;
   const list=[]; for(let i=0;i<N;i++)for(let j=i+1;j<N;j++)if(i<n0?false:N-n0<=8||j-i<=4||!prev&&N-(j-i)<=1)list.push([i,j]);
   if(N>32||prev){ // 離れた写真どうしは、少ない特徴点で粗く照合し、有望な組だけを本照合へ回す
-    const H=F.map(head), has=new Set(list.map(p=>p.join())), js=imgs.map((_,j)=>j).slice(Math.max(1,n0)), near=await pool(js.map(j=>({kind:'near',A:H[j],Bs:H.slice(0,j)})),k=>say('写真どうしを照合',.3*k/js.length,`候補 ${k}/${js.length}枚`));
+    const H=F.map(head), has=new Set(list.map(p=>p.join())), js=imgs.map((_,j)=>j).slice(Math.max(1,n0)), near=await pool(js.map(j=>({kind:'near',A:H[j],Bs:H.slice(0,j),keys:imgs[j].id&&imgs.slice(0,j).map(m=>`n${m.id}:${imgs[j].id}`)})),k=>say('写真どうしを照合',.3*k/js.length,`候補 ${k}/${js.length}枚`));
     js.forEach((j,k)=>{ const add=(l,n)=>l.sort((a,b)=>b[0]-a[0]).slice(0,n).forEach(([c,i])=>{ if(c>=5&&!has.has(i+','+j)){has.add(i+','+j);list.push([i,j]);} }), all=near[k].map((c,i)=>[c,i]); add(all.filter(q=>q[1]<n0),6); add(all.filter(q=>q[1]>=n0&&j-q[1]>4),4); }); }
-  const found=await pool(list.map(([i,j])=>({kind:'match',A:F[i],B:F[j]})),k=>say('写真どうしを照合',k/list.length,`${k}/${list.length}組`));
+  const found=await pool(list.map(([i,j])=>({kind:'match',A:F[i],B:F[j],key:imgs[j].id&&`m${imgs[i].id}:${imgs[j].id}`})),k=>say('写真どうしを照合',k/list.length,`${k}/${list.length}組`));
   // 焦点距離の仮定をmul倍して組み立てる
   const build=mul=>{ seed=1;
   const cams=imgs.map((m,i)=>i<n0?{...prev.cams[i]}:{R:[1,0,0,0,1,0,0,0,1],t:[0,0,0],f0:m.f0*mul,on:false}), sh=prev?{...prev.sh}:{g:0,k1:0,k2:0};
@@ -496,10 +505,26 @@ async function dense(rec, imgs, opt, say, pool, old={}) {
 }
 
 // 並列に回せる仕事。画面側が複数の Worker に配る
-const work=j=>j.kind==='sift'?sift(j.g,j.w,j.h,j.n):j.kind==='match'?match(j.A,j.B):j.kind==='near'?j.Bs.map(B=>match(j.A,B).length):j.kind==='warp'?PANO.warp(j):j.kind==='fill'?PANO.fill(j):j.kind==='tsdf'?MESH.tsdf(j):depthMap(j.V,j.nbs,j.a,j.b,j.D);
+const work=j=>j.kind==='sift'?sift(j.g,j.w,j.h,j.n):j.kind==='match'?match(j.A,j.B):j.kind==='near'?j.Bs.map(B=>match(j.A,B).length):j.kind==='warp'?PANO.warp(j):j.kind==='fill'?PANO.fill(j):j.kind==='plane'?PANO.plane(j):j.kind==='tsdf'?MESH.tsdf(j):depthMap(j.V,j.nbs,j.a,j.b,j.D);
 // 判定では1枚を1ビットで表すため、32枚を超えたら均等に選ぶ。写真の番号→ビットの番号
-// 360°写真。位置が変わらないので、奥行きは求めず向きだけを解く
-const pano=(imgs,opt,say,pool)=>PANO.run(imgs,opt,say,pool,{toGray,shrink:resizeRGBA,chol:cholSolve,jpeg:JPG});
+// 撮影しながら進める計算。1枚届くたびに、特徴点、前後との照合、離れた写真との照合の順に片付け、写真の番号で引けるように残す。
+// 本計算は、済んだ分を引き、残りだけを計算する。立体と360°で共通
+const memo=new Map();
+const recall=pool=>async(jobs,tick)=>{ const out=jobs.map(j=>j.key?memo.get(j.key):undefined),rest=[]; jobs.forEach((j,i)=>{ if(out[i]!==undefined)return; if(!j.keys)return rest.push([i,j]); const have=out[i]=j.keys.map(k=>memo.get(k)),miss=have.map((_,k)=>k).filter(k=>have[k]===undefined); if(miss.length)rest.push([i,{kind:j.kind,A:j.A,Bs:miss.map(k=>j.Bs[k])},miss]); });
+  const n=jobs.length-rest.length; if(n)tick(n); (await pool(rest.map(r=>r[1]),k=>tick(n+k))).forEach((r,k)=>{ const[i,,miss]=rest[k]; if(miss)miss.forEach((m,q)=>out[i][m]=r[q]); else out[i]=r; }); return out; };
+const ahead=(()=>{ let shots=[],Q=[[],[],[],[]],on=false,wide=0; const wait=()=>Q.reduce((s,q)=>s+q.length,0);
+  const pair=(a,b)=>{ const k=`m${a.id}:${b.id}`; if(!memo.has(k))memo.set(k,match(a.f,b.f)); };
+  // 1つの仕事: [処理]。先の列ほど急ぐ。特徴点は、照合の前に必ず済む
+  const push=(m,o,base)=>{ if(!shots.length&&base)shots=base.imgs.map((q,i)=>({id:q.id,f:base.F[i],h:head(base.F[i]),old:true})); const s={id:m.id,pose:m.pose},j=shots.push(s)-1,n0=shots.filter(q=>q.old).length; const job=o.pano?PANO.prep(m,{toGray,shrink:resizeRGBA}):{g:toGray(m.rgba,m.w,m.h),w:m.w,h:m.h,n:o.maxFeat,key:`s${m.id}:${m.w}x${m.h}`};
+    Q[0].push(()=>{ s.f=sift(job.g,job.w,job.h,job.n); s.h=head(s.f); memo.set(job.key,s.f); job.g=null; });
+    const dot=(a,b)=>a[6]*b[6]+a[7]*b[7]+a[8]*b[8]; for(let i=n0;i<j;i++)if(o.pano?i===j-1||s.pose&&shots[i].pose&&dot(s.pose,shots[i].pose)>.72:j-i<=4)Q[1].push(()=>pair(shots[i],s));
+    const c=[]; for(let i=0;i<j;i++)Q[2].push(()=>{ const n=match(s.h,shots[i].h).length; memo.set(`n${shots[i].id}:${s.id}`,n); c.push([n,i]); });
+    Q[2].push(()=>{ const best=(l,n)=>l.filter(q=>q[0]>=(o.pano?6:5)).sort((a,b)=>b[0]-a[0]).slice(0,n).forEach(q=>Q[3].push(()=>pair(shots[q[1]],s))); if(o.pano)best(c,7); else{ best(c.filter(q=>q[1]<n0),6); best(c.filter(q=>q[1]>=n0&&j-q[1]>4),4); } });
+    if(!o.pano&&!n0&&j>=28)for(;wide<=j;wide++){ const b=shots[wide]; for(let i=Math.max(0,wide-8);i<wide-4;i++)Q[3].push(()=>pair(shots[i],b)); } }; // 枚数が多いと間引くので、間引いた後に隣り合う組も照合しておく
+  const step=(tell)=>{ const q=Q.find(q=>q.length); if(!q){ on=false; return tell(0,memo.size); } q.shift()(); tell(wait(),memo.size); setTimeout(step,0,tell); };
+  return{push:(m,o,base,tell)=>{ push(m,o,base); if(!on){ on=true; setTimeout(step,0,tell); } },stop:()=>{ Q=[[],[],[],[]]; shots=[]; wide=0; },clear:()=>memo.clear()}; })();
+// 360°写真。向きと、体の回転で動いた分の位置を解く
+const pano=(imgs,opt,say,pool)=>PANO.run(imgs,opt,say,recall(pool),{toGray,shrink:resizeRGBA,chol:cholSolve,jpeg:JPG});
 const pick32=on=>{ const m=new Map(),n=Math.min(32,on.length); for(let k=0;k<n;k++)m.set(on[Math.floor(k*on.length/n)],k); return m; };
 // 深度の点と視線からくぼみを調べる。撮影中は粗い深度で、本計算では本来の深度で行う
 function findRecess(rec, views) {
@@ -525,6 +550,7 @@ function normalize(rec, imgs, scene) {
 // 新規の計算と継ぎ足しの両方を行う。prev（前回の戻り値）があれば、imgsをそこへ足す。座標と種別は前回のまま
 // 戻り値: 続きの計算に使う状態。失敗したときは例外を投げ、prevは変えない
 async function run(add, opt, say, emit, pool, prev) {
+  pool=recall(pool); add.forEach((m,i)=>m.id??='o'+((prev?.imgs.length||0)+i));
   seed=1; const t0=Date.now(), imgs=[...(prev?.imgs||[]),...add], rec=await reconstruct(imgs,opt,say,pool,prev), kind=prev?prev.kind:normalize(rec,imgs,opt.scene), keep=prev?.vx, groups=!prev&&opt.groups||[...(prev?.groups||[]),add.map((_,i)=>imgs.length-add.length+i)];
   const info={ kind, rms:rec.rms, f:rec.cams.map(c=>c.f0*Math.exp(rec.sh.g)), k1:rec.sh.k1, k2:rec.sh.k2, feats:rec.feats, pairs:rec.pairs, tracks:rec.pts.length, n:imgs.length, groups,
     cams:rec.cams.map((c,i)=>({id:i,on:c.on,R:c.R,t:c.t,w:imgs[i].w,h:imgs[i].h,f:c.f0*Math.exp(rec.sh.g)})) };
@@ -541,6 +567,7 @@ if (typeof self!=='undefined' && typeof document==='undefined' && typeof postMes
   let wait=null, st=null, photo=null; const say=(stage,p,note)=>postMessage({type:'progress',stage,p,note});
   const pool=(jobs,tick)=>new Promise(res=>{ if(!jobs.length)return res([]); tick(0); wait={res,tick}; postMessage({type:'jobs',jobs}); });
   onmessage=async e=>{ const m=e.data;
+    if(m.ahead)return ahead.push(m.ahead,m.opt,st,(left,n)=>postMessage({type:'ahead',left,n})); if(m.imgs)ahead.stop();
     if(m.job){ try{ postMessage({i:m.i,out:work(m.job)}); }catch(err){ postMessage({i:m.i,err:err.message}); } return; }
     if(m.tick!==undefined)return wait.tick(m.tick);
     if(m.results)return wait.res(m.results);
@@ -548,6 +575,6 @@ if (typeof self!=='undefined' && typeof document==='undefined' && typeof postMes
     if(m.locate){ let p=null; try{ p=locate(st,m.locate); }catch{} return postMessage({type:'pose',pose:p,t:m.t}); }
     if(m.remesh){ try{ postMessage({type:'mesh',mesh:await st.remesh(m.remesh)}); }catch(err){ postMessage({type:'mesh',why:err.message}); } return; }
     if(m.opt.pano){ try{ const r=await pano(m.imgs,{...m.opt,load:(i,max)=>new Promise(ok=>{ photo=ok; postMessage({type:'need',i,max}); }),strip:q=>postMessage({type:'strip',...q},[q.px.buffer])},say,pool); postMessage(r,[r.px.buffer,r.jpg.buffer]); }catch(err){ postMessage({type:'error',msg:err.message}); } return; }
-    try{ st=await run(m.imgs,m.opt,say,q=>postMessage(q),pool,m.add?st:null); }catch(err){ postMessage({type:m.add?'refused':'error',msg:err.message}); } };
+    try{ st=await run(m.imgs,m.opt,say,q=>postMessage(q),pool,m.add?st:null); }catch(err){ postMessage({type:m.add?'refused':'error',msg:err.message}); } ahead.clear(); };
 }
-if (typeof module!=='undefined') module.exports={run,work,locate,pano,chol:cholSolve};
+if (typeof module!=='undefined') module.exports={matchSlow,match,sift,toGray,run,work,ahead,memo,locate,pano,chol:cholSolve};
