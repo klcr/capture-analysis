@@ -3,8 +3,8 @@
 // 流れ: 特徴点(SIFT) → 対応付け → 5点法 → カメラ位置の逐次復元 → バンドル調整 → 平面掃引+SGM → 点群統合
 // カメラの式: Xc = R X + t, 画素 = f * d(r) * (Xc.x/Xc.z, Xc.y/Xc.z) + 画像中心
 
-const MESH = typeof importScripts==='function' ? (importScripts('mesh.js','shape.js','pano.js'), Mesh) : require('./mesh.js');
-const PANO = typeof importScripts==='function' ? Pano : require('./pano.js');
+const MESH = typeof importScripts==='function' ? (importScripts('mesh.js','shape.js','jpeg.js','pano.js'), Mesh) : require('./mesh.js');
+const PANO = typeof importScripts==='function' ? Pano : require('./pano.js'), JPG = typeof importScripts==='function' ? Jpeg : require('./jpeg.js');
 const SHAPE = typeof importScripts==='function' ? Shape : require('./shape.js');
 let seed = 1;
 const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
@@ -496,10 +496,10 @@ async function dense(rec, imgs, opt, say, pool, old={}) {
 }
 
 // 並列に回せる仕事。画面側が複数の Worker に配る
-const work=j=>j.kind==='sift'?sift(j.g,j.w,j.h,j.n):j.kind==='match'?match(j.A,j.B):j.kind==='near'?j.Bs.map(B=>match(j.A,B).length):j.kind==='warp'?PANO.warp(j):j.kind==='tsdf'?MESH.tsdf(j):depthMap(j.V,j.nbs,j.a,j.b,j.D);
+const work=j=>j.kind==='sift'?sift(j.g,j.w,j.h,j.n):j.kind==='match'?match(j.A,j.B):j.kind==='near'?j.Bs.map(B=>match(j.A,B).length):j.kind==='warp'?PANO.warp(j):j.kind==='fill'?PANO.fill(j):j.kind==='tsdf'?MESH.tsdf(j):depthMap(j.V,j.nbs,j.a,j.b,j.D);
 // 判定では1枚を1ビットで表すため、32枚を超えたら均等に選ぶ。写真の番号→ビットの番号
 // 360°写真。位置が変わらないので、奥行きは求めず向きだけを解く
-const pano=(imgs,opt,say,pool)=>PANO.run(imgs,opt,say,pool,{toGray,shrink:resizeRGBA,chol:cholSolve});
+const pano=(imgs,opt,say,pool)=>PANO.run(imgs,opt,say,pool,{toGray,shrink:resizeRGBA,chol:cholSolve,jpeg:JPG});
 const pick32=on=>{ const m=new Map(),n=Math.min(32,on.length); for(let k=0;k<n;k++)m.set(on[Math.floor(k*on.length/n)],k); return m; };
 // 深度の点と視線からくぼみを調べる。撮影中は粗い深度で、本計算では本来の深度で行う
 function findRecess(rec, views) {
@@ -538,15 +538,16 @@ async function run(add, opt, say, emit, pool, prev) {
   emit({type:'done',info,...d,mesh,why,ms:Date.now()-t0,added:prev?add.length:0}); return st;
 }
 if (typeof self!=='undefined' && typeof document==='undefined' && typeof postMessage==='function') {
-  let wait=null, st=null; const say=(stage,p,note)=>postMessage({type:'progress',stage,p,note});
+  let wait=null, st=null, photo=null; const say=(stage,p,note)=>postMessage({type:'progress',stage,p,note});
   const pool=(jobs,tick)=>new Promise(res=>{ if(!jobs.length)return res([]); tick(0); wait={res,tick}; postMessage({type:'jobs',jobs}); });
   onmessage=async e=>{ const m=e.data;
     if(m.job){ try{ postMessage({i:m.i,out:work(m.job)}); }catch(err){ postMessage({i:m.i,err:err.message}); } return; }
     if(m.tick!==undefined)return wait.tick(m.tick);
     if(m.results)return wait.res(m.results);
+    if(m.photo)return photo(m.photo);
     if(m.locate){ let p=null; try{ p=locate(st,m.locate); }catch{} return postMessage({type:'pose',pose:p,t:m.t}); }
     if(m.remesh){ try{ postMessage({type:'mesh',mesh:await st.remesh(m.remesh)}); }catch(err){ postMessage({type:'mesh',why:err.message}); } return; }
-    if(m.opt.pano){ try{ const r=await pano(m.imgs,m.opt,say,pool); postMessage(r,[r.px.buffer]); }catch(err){ postMessage({type:'error',msg:err.message}); } return; }
+    if(m.opt.pano){ try{ const r=await pano(m.imgs,{...m.opt,load:(i,max)=>new Promise(ok=>{ photo=ok; postMessage({type:'need',i,max}); }),strip:q=>postMessage({type:'strip',...q},[q.px.buffer])},say,pool); postMessage(r,[r.px.buffer,r.jpg.buffer]); }catch(err){ postMessage({type:'error',msg:err.message}); } return; }
     try{ st=await run(m.imgs,m.opt,say,q=>postMessage(q),pool,m.add?st:null); }catch(err){ postMessage({type:m.add?'refused':'error',msg:err.message}); } };
 }
 if (typeof module!=='undefined') module.exports={run,work,locate,pano};

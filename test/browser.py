@@ -1,5 +1,5 @@
 # pip install playwright && playwright install chromium ; python3 test/browser.py [URL]
-# 引数は[URL] [検査の名前をコンマで区切ったもの]。名前は camera demo box room pano18 pano40
+# 引数は[URL] [検査の名前をコンマで区切ったもの]。名前は camera switch demo box room pano18 pano40
 # 模擬撮影、360°写真（サンプルの合成と、広角・望遠寄りの仮想カメラでの撮影）、カメラ撮影の開始と誘導、箱（斜め上16枚→カメラで底を補完）、部屋（一周→写真で床の穴を補完）を検査する
 import asyncio, functools, http.server, json, os, pathlib, struct, sys, tempfile, threading
 from playwright.async_api import async_playwright
@@ -61,13 +61,22 @@ async def camera(b,url):
     for s,c in[("__C.recess={need:54,done:false,at:[0,0,0]};__C.liveN=1e9",'54°以上'),("__C.recess=null;__C.kind='space'",'空間')]:
         await g.evaluate(s); await g.evaluate("c=>{ window.__cue=[]; new MutationObserver(()=>__cue.push(document.getElementById('cue').textContent)).observe(document.getElementById('cue'),{childList:true,characterData:true,subtree:true}); __cue.push(document.getElementById('cue').textContent); }",c); await g.wait_for_function('c=>__cue.some(t=>t.includes(c))',arg=c,timeout=15000)
     await g.click('#bQuit'); assert await g.is_visible('#intro') and not await g.evaluate('__C.on||!!__C.stream'); print('撮影の開始、くぼみと空間の誘導、追加、破棄: OK'); await end(g)
+# カメラの一覧と切り替え、明るさの固定。偽カメラは露出を変えられないので、設定が少し遅れて反映される端末をまねる
+TRACK="()=>{ window.__ae=[]; const T=MediaStreamTrack.prototype,g=T.getSettings; T.getSettings=function(){ return{...g.call(this),exposureTime:80,exposureMode:this.m||'continuous'}; }; T.applyConstraints=async function(c){ const a=c.advanced[0]; __ae.push(a); setTimeout(()=>{this.m=a.exposureMode;},250); }; }"
+async def switch(b,url):
+    g=await page(b,url,permissions=['camera']); await g.evaluate(TRACK); await g.click('#bCam'); await g.wait_for_selector('#cams2 button'); L="[...document.querySelectorAll('#cams2 button')].map(b=>[b.textContent,b.getAttribute('aria-checked')])"; l=await g.evaluate(L); print('カメラ',l); assert len(l)==4 and l[0]==['自動（背面）','true']
+    y=await g.evaluate("[...document.querySelectorAll('#cams2 button')].map(b=>b.getBoundingClientRect().top)"); assert y==sorted(y) and len(set(y))==4,'縦に並ぶ'; await g.click('#cams2 button:nth-of-type(4)'); assert await g.is_hidden('#cams2')
+    now="__C.stream.getVideoTracks()[0]"; await g.click('#rec'); await g.wait_for_function('__C.on&&__C.kf.length>0&&__C.fixed',timeout=20000); assert await g.evaluate(now+'.label')==l[3][0]; assert await g.evaluate('__ae.at(-1).exposureTime')==80; assert await g.inner_text('#ae')=='明るさ固定'
+    await g.click('#ae'); await g.wait_for_function("!__C.fixed",timeout=5000); assert await g.inner_text('#ae')=='明るさ自動'
+    await g.click('#bCam'); await g.wait_for_selector('#cams2 button'); assert '最初から' in await g.inner_text('#cams2'); assert [n for n,c in await g.evaluate(L) if c=='true']==[l[3][0]]; await g.click('#cams2 button:nth-of-type(1)'); await g.wait_for_function('n=>__C.on&&__C.stream&&__C.stream.getVideoTracks()[0].label===n',arg=l[1][0],timeout=15000)
+    await g.click('#bQuit'); await g.evaluate("__S.cam='x'"); await g.click('#rec'); await g.wait_for_function("__C.on&&__C.stream&&__S.cam===''",timeout=15000); await g.click('#bQuit'); await g.click('#bCam'); await g.wait_for_selector('#cams2 button'); await g.keyboard.press('Escape'); assert await g.is_hidden('#cams2'); print('カメラの切り替え、明るさの固定: OK'); await end(g)
 # 360°写真。サンプルを合成して保存し、その中に焦点距離f35のカメラを置いて、画面の指示の言葉だけを頼りに撮り直す
 ANG="async()=>{ const T=await(await fetch('pano/poses.json')).json(),R=__S.pano.Rs,t=T.map(a=>Pano.face(...a)),G=Pano.mm(Pano.tr(t[0]),R[0]); return Math.max(...R.map((r,i)=>Pano.angle(Pano.mm(t[i],G),r))); }"
 PEND="__S.pano&&!__S.busy||!document.getElementById('err').hidden"
 async def pano(b,url,f35):
-    g=await page(b,url); await open_(g,'#sampleP'); await g.wait_for_function(PEND,timeout=120000); assert await g.evaluate('!!__S.pano'),await g.inner_text('#err')
-    out=lambda:g.evaluate("['pC','pN','pS','pF','pE','pL'].map(i=>document.getElementById(i).textContent)"); r=await out(); e=await g.evaluate(ANG); print('360°サンプル',r,f'向きの誤差 最大{e:.2f}°（正解の焦点距離27.7mm）'); assert r[:4]==['100%','31/31','4096×2048','28mm'] and e<2
-    await g.click('[data-o=psave]'); j=await save(g,'#pSave'); assert j[:2]==b'\xff\xd8' and b'ProjectionType="equirectangular"' in j[:4000] and b'FullPanoWidthPixels="4096"' in j[:4000]; assert await g.evaluate("async a=>{ const b=await createImageBitmap(new Blob([new Uint8Array(a)])); return b.width===4096&&b.height===2048; }",list(j)); print('360° JPEG',len(j))
+    g=await page(b,url); await open_(g,'#sampleP','1'); await g.wait_for_function(PEND,timeout=120000); assert await g.evaluate('!!__S.pano'),await g.inner_text('#err')
+    out=lambda:g.evaluate("['pC','pN','pS','pF','pE','pL'].map(i=>document.getElementById(i).textContent)"); r=await out(); e=await g.evaluate(ANG); print('360°サンプル',r,f'向きの誤差 最大{e:.2f}°（正解の焦点距離27.7mm）'); assert r[:4]==['100%','31/31','8192×4096','28mm'] and e<2
+    await g.click('[data-o=psave]'); j=await save(g,'#pSave'); assert j[:2]==b'\xff\xd8' and b'ProjectionType="equirectangular"' in j[:4000] and b'FullPanoWidthPixels="8192"' in j[:4000]; assert await g.evaluate("async()=>{ const b=await createImageBitmap(await __S.pano.blob); return b.width===8192&&b.height===4096; }"); assert len(j)==await g.evaluate('__S.pano.blob.size'); print('360° JPEG',len(j))
     await g.click('#tabsP [data-n="7"]'); await g.click('#tabsP [data-n="6"]')
     await g.evaluate((root/'test/vcam.js').read_text(),f35); await g.evaluate('__S.pano=null'); await g.click('#bBack'); assert await g.get_attribute('#mode [data-m=pano]','aria-pressed')=='true'; await g.click('#rec')
     await g.wait_for_function('__C.tg&&__C.tg.length&&__C.tg.every(q=>q.ok)',timeout=150000); n=await g.evaluate('__C.kf.length'); await g.click('#rec'); await g.evaluate('clearInterval(__vc)')
@@ -77,10 +86,10 @@ async def main():
     if not url:
         s=http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(H,directory=str(root/'docs'))); threading.Thread(target=s.serve_forever,daemon=True).start(); url=f'http://localhost:{s.server_port}/repo/'
     async with async_playwright() as p:
-        arg=['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']; b=await p.chromium.launch(executable_path=os.environ.get('CHROME'),args=arg); film=tempfile.NamedTemporaryFile(suffix='.mjpeg')
+        arg=['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--use-fake-ui-for-media-stream']; b=await p.chromium.launch(executable_path=os.environ.get('CHROME'),args=arg+['--use-fake-device-for-media-stream=device-count=3']); film=tempfile.NamedTemporaryFile(suffix='.mjpeg')
         for i in range(17,29): film.write((root/f'docs/box/{i}.jpg').read_bytes()*10)
-        film.flush(); b2=await p.chromium.launch(executable_path=os.environ.get('CHROME'),args=arg+['--use-file-for-fake-video-capture='+film.name])
-        T={'camera':lambda:camera(b,url),'demo':lambda:demo(b,url),'box':lambda:box(b2,url),'room':lambda:room(b,url),'pano18':lambda:pano(b,url,18),'pano40':lambda:pano(b,url,40)}; want=sys.argv[2].split(',') if len(sys.argv)>2 else list(T)
-        for k in(['camera'],['demo','box','room'],['pano18','pano40']): await asyncio.gather(*[T[n]() for n in k if n in want])  # カメラの検査は時間に敏感なので、重い計算と並べない
+        film.flush(); b2=await p.chromium.launch(executable_path=os.environ.get('CHROME'),args=arg+['--use-fake-device-for-media-stream','--use-file-for-fake-video-capture='+film.name])
+        T={'switch':lambda:switch(b,url),'camera':lambda:camera(b,url),'demo':lambda:demo(b,url),'box':lambda:box(b2,url),'room':lambda:room(b,url),'pano18':lambda:pano(b,url,18),'pano40':lambda:pano(b,url,40)}; want=sys.argv[2].split(',') if len(sys.argv)>2 else list(T)
+        for k in(['camera'],['switch'],['demo','box','room'],['pano18','pano40']): await asyncio.gather(*[T[n]() for n in k if n in want])  # カメラの検査は時間に敏感なので、重い計算と並べない
         await b.close(); await b2.close(); print('OK')
 asyncio.run(main())
