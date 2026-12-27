@@ -3,6 +3,7 @@
 // 流れ: 特徴点(SIFT) → 対応付け → 5点法 → カメラ位置の逐次復元 → バンドル調整 → 平面掃引+SGM → 点群統合
 // カメラの式: Xc = R X + t, 画素 = f * d(r) * (Xc.x/Xc.z, Xc.y/Xc.z) + 画像中心
 
+const MESH = typeof importScripts==='function' ? (importScripts('mesh.js'), Mesh) : require('./mesh.js');
 let seed = 1;
 const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
 
@@ -419,6 +420,10 @@ function depthMap(V, nbs, zn, zf, D) {
   const out=new Float32Array(N), w9=new Float32Array(9); for(let y=0;y<H;y++)for(let x=0;x<W;x++){ if(!x||!y||x===W-1||y===H-1){out[y*W+x]=Zm[y*W+x];continue;} let k=0; for(let a=-1;a<2;a++)for(let b=-1;b<2;b++)w9[k++]=Zm[(y+a)*W+x+b]; w9.sort(); out[y*W+x]=w9[4]; }
   return { z:out, conf };
 }
+function speckle(v) { // 奥行きのつながった小さな飛び地は、物の縁や影で偶然に一致した誤りとみなして除く
+  const{W,H,z,mask}=v,N=W*H,seen=new Uint8Array(N),st=new Int32Array(N),lim=Math.max(20,N*.0009);
+  for(let s=0;s<N;s++){ if(!mask[s]||seen[s])continue; let n=0,h=0; st[n++]=s; seen[s]=1; while(h<n){ const q=st[h++],x=q%W,y=q/W|0; for(const[p,ok]of[[q-1,x>0],[q+1,x<W-1],[q-W,y>0],[q+W,y<H-1]])if(ok&&mask[p]&&!seen[p]&&Math.abs(z[p]-z[q])<.02*z[q]){seen[p]=1;st[n++]=p;} } if(n<lim)for(let i=0;i<n;i++)mask[st[i]]=0; }
+}
 async function dense(rec, imgs, opt, say, pool) {
   const ids=rec.cams.map((c,i)=>i).filter(i=>rec.cams[i].on), V={}, ctr={}; for(const i of ids){ V[i]=prepDense(imgs[i],rec.cams[i],rec.sh,opt.size); ctr[i]=mtv(V[i].R,V[i].t).map(v=>-v); }
   const vis={}; for(const i of ids)vis[i]=[]; for(const T of rec.pts)for(const o of T.obs)vis[o[0]].push(T);
@@ -435,7 +440,7 @@ async function dense(rec, imgs, opt, say, pool) {
   has.forEach((i,k)=>{ say('深度を相互に検査',k/has.length,''); const v=V[i],N=v.W*v.H; v.mask=new Uint8Array(N); const need=Math.min(2,v.nb.filter(j=>V[j].z).length);
     const chk=new Uint8Array(N); for(const j of v.nb){ const n=V[j]; if(!n.z)continue; const R=mm(n.R,tr(v.R)),t=sub(n.t,mv(R,v.t));
       for(let y=0,q=0;y<v.H;y++)for(let x=0;x<v.W;x++,q++){ const z=v.z[q],p=[(x+.5-v.W/2)/v.f*z,(y+.5-v.H/2)/v.f*z,z],r=mv(R,p),Z=r[2]+t[2]; if(Z<=0)continue; const u=Math.floor(n.f*(r[0]+t[0])/Z+n.W/2),w=Math.floor(n.f*(r[1]+t[1])/Z+n.H/2); if(u<0||w<0||u>=n.W||w>=n.H)continue; if(Math.abs(n.z[w*n.W+u]-Z)<.012*Z)chk[q]++; } }
-    for(let q=0;q<N;q++)v.mask[q]=(chk[q]>=need&&v.conf[q]>25)||(chk[q]>=1&&v.conf[q]>70)?1:0; });
+    for(let q=0;q<N;q++)v.mask[q]=(chk[q]>=need&&v.conf[q]>25)||(chk[q]>=1&&v.conf[q]>70)?1:0; speckle(v); });
   // 統合: 1画素の大きさの升目で平均する
   say('点群を統合',0,''); const foot=median(has.map(i=>{ const z=[]; for(let q=0;q<V[i].z.length;q+=97)if(V[i].mask[q])z.push(V[i].z[q]); return median(z)/V[i].f; })), vx=foot*opt.voxel, map=new Map(), acc=[];
   for(const i of has){ const v=V[i]; for(let y=1,q;y<v.H-1;y++)for(let x=1;x<v.W-1;x++){ q=y*v.W+x; if(!v.mask[q])continue; const z=v.z[q]; if(Math.abs(v.z[q+1]-v.z[q-1])>.05*z||Math.abs(v.z[q+v.W]-v.z[q-v.W])>.05*z)continue;
@@ -449,7 +454,7 @@ async function dense(rec, imgs, opt, say, pool) {
 }
 
 // 並列に回せる仕事。画面側が複数の Worker に配る
-const work=j=>j.kind==='sift'?sift(j.g,j.w,j.h,j.n):j.kind==='match'?match(j.A,j.B):depthMap(j.V,j.nbs,j.a,j.b,j.D);
+const work=j=>j.kind==='sift'?sift(j.g,j.w,j.h,j.n):j.kind==='match'?match(j.A,j.B):j.kind==='tsdf'?MESH.tsdf(j):depthMap(j.V,j.nbs,j.a,j.b,j.D);
 async function run(imgs, opt, say, emit, pool) {
   seed=1; const t0=Date.now(), rec=await reconstruct(imgs,opt,say,pool);
   // 上方向をカメラの上向きの平均でそろえ、中心を原点へ、中央の距離を1にする
@@ -464,14 +469,20 @@ async function run(imgs, opt, say, emit, pool) {
     cams:rec.cams.map((c,i)=>({id:i,on:c.on,R:c.R,t:c.t,w:imgs[i].w,h:imgs[i].h,f:c.f0*Math.exp(rec.sh.g)})) };
   const sp=new Float32Array(rec.pts.length*3), scv=new Uint8Array(sp.length); rec.pts.forEach((T,i)=>{ sp.set(T.X,i*3); const o=T.obs[0],m=imgs[o[0]],k=(Math.floor(o[2]+m.h/2)*m.w+Math.floor(o[1]+m.w/2))*4; for(let c=0;c<3;c++)scv[i*3+c]=m.rgba[k+c]; });
   emit({type:'sparse',info,pos:sp,col:scv}); if(opt.sparse)return;
-  const d=await dense(rec,imgs,opt,say,pool); emit({type:'done',info,...d,ms:Date.now()-t0});
+  const d=await dense(rec,imgs,opt,say,pool);
+  // 範囲を変えて面だけを作り直せるよう、元の写真と深度を持っておく
+  const cams=info.cams.map((c,i)=>({...c,k1:rec.sh.k1,k2:rec.sh.k2,im:imgs[i]})).filter(c=>c.on), remesh=async o=>MESH.build(d.views,d.pos,cams,cams.map(c=>c.im),{res:192,faces:60000,tex:2048,...o},say,pool);
+  let mesh=null, why=''; if(opt.mesh)try{ mesh=await remesh(opt.mesh); }catch(e){ why=e.message; }
+  emit({type:'done',info,...d,mesh,why,ms:Date.now()-t0}); return remesh;
 }
 if (typeof self!=='undefined' && typeof document==='undefined' && typeof postMessage==='function') {
-  let wait=null;
+  let wait=null, remesh=null; const say=(stage,p,note)=>postMessage({type:'progress',stage,p,note});
   const pool=(jobs,tick)=>new Promise(res=>{ if(!jobs.length)return res([]); tick(0); wait={res,tick}; postMessage({type:'jobs',jobs}); });
   onmessage=async e=>{ const m=e.data;
     if(m.job){ try{ postMessage({i:m.i,out:work(m.job)}); }catch(err){ postMessage({i:m.i,err:err.message}); } return; }
     if(m.tick!==undefined)return wait.tick(m.tick);
     if(m.results)return wait.res(m.results);
-    try{ await run(m.imgs,m.opt,(stage,p,note)=>postMessage({type:'progress',stage,p,note}),q=>postMessage(q),pool); }catch(err){ postMessage({type:'error',msg:err.message}); } };
+    if(m.remesh){ try{ postMessage({type:'mesh',mesh:await remesh(m.remesh)}); }catch(err){ postMessage({type:'mesh',why:err.message}); } return; }
+    try{ remesh=await run(m.imgs,m.opt,say,q=>postMessage(q),pool); }catch(err){ postMessage({type:'error',msg:err.message}); } };
 }
+if (typeof module!=='undefined') module.exports={run,work};
