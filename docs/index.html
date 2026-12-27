@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>撮影しながら解析</title>
+<meta name="description" content="カメラの映像、加速度、GPSを同時に記録しながら解析するフォトグラメトリ（写真測量）ツール。撮影中に特徴点を追跡し、使う写真を自動で選び、撮影位置を簡易復元する。終了後に深度マップと3D点群を作り、加速度かGPSから実寸の縮尺を推定する。動画や写真の読み込みにも対応する。Photogrammetry, visual-inertial, SLAM, 3D scan, sensor logger.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&family=Zen+Kaku+Gothic+New:wght@400;700;900&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fbfbf2,#0d1c24);--sea:light-dark(#bfe3ee,#17323e);--ink:light-dark(#13242e,#e9f1ee);--soft:light-dark(#4a5c63,#a3b8bd);--line:light-dark(#c9cdbb,#2c4753);--brown:light-dark(#a8551b,#e2a06c);--mag:light-dark(#c80f70,#ff6fb5)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Overpass,"Zen Kaku Gothic New","Hiragino Sans",sans-serif;overflow-x:clip}
+h1,h2,p{margin:0}h2{font-size:18px;line-height:1.3;font-weight:800}
+button,.btn,select,input[type=number]{font:inherit;color:inherit;min-height:44px;border:1.5px solid var(--ink);background:transparent;border-radius:4px;padding:6px 14px}
+button,.btn{cursor:pointer;font-weight:700;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.main{background:#c80f70;border-color:#c80f70;color:#fff}button:disabled{opacity:.4;cursor:default}
+:focus-visible,.btn:focus-within{outline:3px solid var(--mag);outline-offset:2px}
+input[type=range]{width:100%;height:36px;margin:0;accent-color:var(--mag)}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+<style>
+#vid,#live{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}#live{pointer-events:none}
+#cue{position:absolute;left:12px;right:12px;top:66px;font-size:22px;font-weight:800;line-height:1.3;text-shadow:0 1px 6px #000,0 0 2px #000;pointer-events:none;z-index:1}
+#view #inset{inset:auto 12px 74px auto;width:min(38%,190px);height:120px;background:#0d1c24e6;border:1.5px solid #bfe3ee;border-radius:4px;z-index:1;pointer-events:none}
+#recbar{position:absolute;inset:auto 0 0 0;display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap;padding:12px;z-index:2}
+#recbar button,#recbar .btn{background:#0d1c24;color:#e9f1ee;border-color:#e9f1ee}#recbar #rec{background:#c80f70;color:#fff;border-color:#fff;min-width:150px}
+#tabs button:nth-child(2){border-radius:0;border-left:0}
+.st{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.st div{border-top:4px solid var(--line);padding-top:6px;font-size:14px;line-height:1.35}.st b{display:block;font-size:15px}.st .on{border-color:var(--mag)}
+#cImu{width:100%;height:120px;display:block}#cGps{width:100%;height:150px;display:block}
+</style>
+
+<style>
+header{background:var(--sea);padding:12px 16px;display:flex;gap:12px;align-items:center;justify-content:space-between}
+header h1{font-size:clamp(20px,4vw,28px);line-height:1.15;font-weight:800}
+header input{position:absolute;opacity:0;width:1px;height:1px}
+#app{display:grid;grid-template-columns:minmax(0,1fr)}
+#view{position:relative;background:#0d1c24;color:#e9f1ee;height:60vh;height:60svh;min-height:380px;overflow:hidden}
+#view canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+#over{pointer-events:none}
+#tabs{position:absolute;left:12px;top:12px;display:flex;z-index:2}
+#tabs button{background:#0d1c24;border-color:#e9f1ee;border-radius:0}#tabs button:first-child{border-radius:4px 0 0 4px}#tabs button:last-child{border-radius:0 4px 4px 0;border-left:0}
+#tabs button[aria-pressed=true]{background:#e9f1ee;color:#0d1c24}
+#tip{position:absolute;left:16px;right:16px;bottom:10px;font-size:14px;color:#c9d8da;text-shadow:0 1px 3px #000;pointer-events:none}
+#prog{position:absolute;inset:auto 0 0 0;background:#0d1c24ee;padding:14px 16px 16px;z-index:3;display:grid;gap:10px;grid-template-columns:minmax(0,1fr) auto;align-items:center}
+#prog b{font-size:17px}#prog small{font-size:14px;color:#a3b8bd;margin-left:8px}
+#steps{grid-column:1/-1;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px}#steps i{height:8px;background:#2c4753;overflow:hidden}#steps i::before{content:"";display:block;height:100%;width:var(--p,0%);background:#ff6fb5}
+#err{position:absolute;inset:72px 16px auto;background:#fbfbf2;color:#13242e;padding:14px 16px;border-radius:4px;z-index:3}
+#thumbs{display:flex;gap:8px;overflow-x:auto;padding:10px 16px;background:#13242e;color:#e9f1ee}
+#thumbs button{flex:none;padding:0;border:3px solid transparent;min-height:0;position:relative;border-radius:4px;overflow:hidden}
+#thumbs button[aria-pressed=true]{border-color:#ff6fb5}#thumbs canvas{display:block;height:58px;width:auto}
+#thumbs span{position:absolute;inset:auto 0 0 0;font-size:13px;line-height:1.5;background:#0d1c24cc}
+aside section{padding:18px 16px;border-top:1.5px solid var(--line);display:grid;gap:12px}
+aside section:first-child{border-top:0}
+@media(min-width:900px){#app{grid-template-columns:minmax(0,1fr) 360px;height:calc(100vh - 68px)}#left{display:flex;flex-direction:column;height:100%}#view{flex:1;height:auto}aside{overflow-y:auto;height:100%}header{height:68px}}
+</style>
+<header><h1>撮影しながら解析</h1><label class="btn main" for="files">写真を選ぶ<input type="file" id="files" accept="image/*" multiple></label></header>
+<div id="app"><div id="left">
+<div id="view"><video id="vid" playsinline muted></video><canvas id="live"></canvas><canvas id="gl"></canvas><canvas id="dep" hidden></canvas><canvas id="over"></canvas>
+<p id="cue" aria-live="polite"></p><canvas id="inset" hidden></canvas><div id="recbar"><button id="rec">撮影を始める</button><button id="demo">模擬撮影</button><label class="btn" id="pickV" for="vfile">動画を選ぶ<input type="file" id="vfile" accept="video/*" style="position:absolute;opacity:0;width:1px;height:1px"></label></div><div id="tabs"><button id="t1" aria-pressed="false">撮影</button><button id="t3" aria-pressed="true">3D点群</button><button id="t2" aria-pressed="false">深度</button></div>
+<div id="tip"></div><div id="err" role="alert" hidden></div>
+<div id="prog" hidden><div aria-live="polite"><b id="stage"></b><small id="note"></small></div><button id="stop" style="border-color:#e9f1ee">中止</button><div id="steps"></div></div></div>
+<div id="thumbs" aria-label="写真"></div></div>
+<style>
+#dist{font-size:44px;font-weight:800;line-height:1.05;color:var(--mag);font-variant-numeric:tabular-nums}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.row input[type=number]{width:104px}.soft{font-size:14px;color:var(--soft)}
+#prof,#hist{width:100%;display:block}#prof{height:130px}#hist{height:64px}
+.f{display:grid;grid-template-columns:7.5em minmax(0,1fr);align-items:center;gap:4px 10px;font-size:15px}
+dl{margin:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}dt{font-size:13px;color:var(--soft)}dd{margin:0;font-size:22px;font-weight:800;line-height:1.2;font-variant-numeric:tabular-nums}
+li{margin-block:4px}ul{margin:0;padding-left:1.2em;font-size:15px}
+</style>
+<aside>
+<section id="p1"><h2>センサー</h2><div class="st"><div id="stCam"><b>カメラ</b><span>待機中</span></div><div id="stImu"><b>加速度</b><span>待機中</span></div><div id="stGps"><b>GPS</b><span>待機中</span></div></div>
+<canvas id="cImu"></canvas><canvas id="cGps"></canvas><p class="soft">縦線は採用した写真の時刻。対象の周りを横へ動きながら、端末をゆっくり10cmほど上下させると、加速度から縮尺を求めやすい。</p><div id="rawB" hidden><button id="raw">映像、加速度、GPSの記録を保存</button></div></section>
+<section id="pFuse" hidden><h2>加速度とGPSの統合</h2><dl><div><dt>縮尺の誤差</dt><dd id="fS"></dd></div><div><dt>撮影の移動距離</dt><dd id="fL"></dd></div><div><dt>平均の速さ</dt><dd id="fV"></dd></div></dl><ul id="fN"></ul></section>
+<section><h2>2点間の距離</h2><p id="dist">–</p><p class="soft" id="ab">画面をタップしてA、Bの順に点を置く。</p>
+<div class="row"><label for="real">A–Bの実寸</label><input type="number" id="real" min="0" step="any" inputmode="decimal"><select id="unit" aria-label="単位"><option>mm</option><option selected>cm</option><option>m</option></select><button id="setS" disabled>縮尺に使う</button><button id="clr" disabled>点を消す</button></div>
+<p class="soft" id="scaleNote"></p></section>
+<section id="pDepth" hidden><h2>深度の分布と断面</h2><canvas id="hist"></canvas>
+<div class="f"><label for="near">表示する手前</label><input type="range" id="near" min="0" max="1000" value="0"><label for="far">表示する奥</label><input type="range" id="far" min="0" max="1000" value="1000"><label for="mix">写真 / 深度</label><input type="range" id="mix" min="0" max="100" value="75"></div>
+<label class="row" style="min-height:44px"><input type="checkbox" id="only" checked style="width:20px;height:20px">他の写真と一致した画素だけ表示</label>
+<canvas id="prof" hidden></canvas><p class="soft" id="profNote">2点を置くと、その間の深度の断面を表示する。</p></section>
+<section id="p3"><h2>点群の表示</h2><div class="f"><label for="size">点の大きさ</label><input type="range" id="size" min="5" max="40" value="14"><label for="cm">色</label><select id="cm"><option value="0">写真の色</option><option value="1">高さ</option></select></div>
+<label class="row" style="min-height:44px"><input type="checkbox" id="cams" checked style="width:20px;height:20px">撮影位置を表示</label><button id="home">視点を戻す</button></section>
+<section><h2>復元の結果</h2><dl><div><dt>復元した写真</dt><dd id="rC">–</dd></div><div><dt>点の数</dt><dd id="rP">–</dd></div><div><dt>再投影誤差</dt><dd id="rE">–</dd></div></dl><p class="soft" id="rN"></p>
+<div class="row" id="save" hidden><button id="ply">点群（PLY）を保存</button><button id="png">深度（16bit PNG）を保存</button></div><p class="soft" id="saveN" role="status"></p></section>
+<section><h2>計算の設定</h2><div class="f"><label for="q">細かさ</label><select id="q"><option value="0">速い</option><option value="1" selected>標準</option><option value="2">細かい</option></select><label for="f35">35mm換算焦点距離</label><input type="number" id="f35" min="8" max="400" step="any" placeholder="自動" inputmode="decimal"></div>
+<p class="soft">自動ではEXIFの値を使い、無ければ26mmから推定する。</p><button id="again" disabled>この設定で計算し直す</button></section>
+<section><h2>撮り方</h2><ul><li>対象の周りを横に移動しながら5～20枚撮る。その場で向きだけを変えた写真からは深度を計算できない。</li><li>隣の写真と7割以上重ね、1枚ごとの角度の差を10～15度にする。</li><li>白い壁、ガラス、鏡、動く物は復元できない。</li><li>ズームは固定する。9枚以上のときは、撮影した順の前後4枚だけを照合する。</li></ul>
+<p class="soft">映像、写真、位置情報はこの端末の中だけで処理し、外部へ送らない。上限は24枚。</p><button id="sample">サンプルを開く</button></section>
+</aside></div>
+<script src="js/sense.js"></script>
+<script src="js/app.js"></script>
+</body></html>
