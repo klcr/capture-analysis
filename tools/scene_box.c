@@ -1,5 +1,6 @@
 // 合成サンプル: 蓋の開いた箱（外寸24×12×18cm、板厚0.6cm、底の内面は高さ0.6cm）。中に高さ3cmの積み木。単位cm。
 // 使い方: scene_box 番号 → /tmp/box/番号.ppm と .gt（深度）、.pose（位置3、右3、下3、奥3）。0〜15は低い周回、16〜27は上からの周回
+// 任意の視点: scene_box 番号 ex ey ez tx ty tz（撮影位置と注視点）
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>

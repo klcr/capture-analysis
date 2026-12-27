@@ -1,5 +1,6 @@
 // 合成サンプル: 家具のある部屋（内寸400×240×300cm）。壁を背に、対面を見ながら一周する32枚。単位cm。
-// 使い方: scene_room 番号 → /tmp/room/番号.ppm と .gt（深度）、.pose（位置3、右3、下3、奥3）
+// 使い方: scene_room 番号 → /tmp/room/番号.ppm と .gt（深度）、.pose（位置3、右3、下3、奥3）。番号32以降は位置を変えた2周目と3周目
+// 任意の視点: scene_room 番号 ex ey ez tx ty tz（撮影位置と注視点）。サンプルの33〜40枚目はこの形式で描いた
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
