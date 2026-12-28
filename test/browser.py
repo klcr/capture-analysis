@@ -1,5 +1,5 @@
 # pip install playwright && playwright install chromium ; python3 test/browser.py [URL]
-# 引数は[URL] [検査の名前をコンマで区切ったもの]。名前は camera switch offline record demo box room pano18 pano40
+# 引数は[URL] [検査の名前をコンマで区切ったもの]。名前は camera switch flip offline record demo box room pano18 pano40
 # 模擬撮影、360°写真（サンプルの合成と、広角・望遠寄りの仮想カメラでの撮影）、カメラ撮影の開始と誘導、箱（斜め上16枚→カメラで底を補完）、部屋（一周→写真で床の穴を補完）を検査する
 import asyncio, base64, functools, hashlib, http.server, io, json, os, pathlib, re, struct, sys, tempfile, threading, time, zipfile
 from playwright.async_api import async_playwright
@@ -66,19 +66,35 @@ SIZE='()=>{ const k=__S.scale,P=__S.mesh.pos; return[0,1,2].map(j=>{ const a=[];
 async def room(b,url):
     g=await page(b,url); await open_(g,'#sampleR')
     await g.wait_for_function(DONE,timeout=300000); assert await g.evaluate('!!__S.mesh'),await g.inner_text('#err'); await g.click('[data-o=info]'); assert await g.inner_text('#rK')=='空間'; x,y,z=await g.evaluate(SIZE); w,d=max(x,z),min(x,z); print('部屋 空間',await g.inner_text('#rC'),f'水平 {w:.0f}×{d:.0f}cm（正解400×300cm）',f'高さ {y:.0f}cm（天井240cmは写っていない）'); assert abs(w-400)<15 and abs(d-300)<15 and 150<y<215
-    hole='()=>__S.mesh.gaps.filter(g=>g.kind==="hole"&&g.dir[1]>.9&&g.size*__S.scale>100).length'; assert await g.evaluate(hole)==1; await g.click('[data-o=add]'); await g.click('#more'); await g.wait_for_function(IDLE+'&&__S.photos.length>32',timeout=240000); print('部屋',await g.inner_text('#err')); assert await g.evaluate(hole)==0; assert await g.evaluate('__S.mesh.gaps.some(g=>g.dir[1]<-.9)'),'写していない天井は欠落のまま残す'; await end(g)
+    hole='()=>__S.mesh.gaps.filter(g=>g.kind==="hole"&&g.dir[1]>.9&&g.size*__S.scale>100).length'; assert await g.evaluate(hole)==1; await g.click('[data-o=add]'); await g.click('#more'); await g.wait_for_function(IDLE+'&&__S.photos.length>32',timeout=240000); print('部屋',await g.inner_text('#err')); assert await g.evaluate(hole)==0; assert await g.evaluate('__S.mesh.gaps.some(g=>g.dir[1]<-.9)'),'写していない天井は欠落のまま残す'
+    # 明るさが4割の写真もつながる
+    n=await g.evaluate('__S.photos.length'); await g.evaluate("async u=>{ const t=new DataTransfer(); for(const i of[34,37]){ const m=await createImageBitmap(await(await fetch(`room/${i}.jpg`)).blob()),c=document.createElement('canvas'); c.width=m.width; c.height=m.height; const x=c.getContext('2d'); x.filter='brightness(.4)'; x.drawImage(m,0,0); t.items.add(new File([await new Promise(r=>c.toBlob(r,'image/jpeg',.92))],i+'.jpg',{type:'image/jpeg'})); } const f=document.getElementById('files2'); f.files=t.files; f.dispatchEvent(new Event('change')); }"); await g.wait_for_function(IDLE+f'&&__S.photos.length>{n}',timeout=240000); t=await g.inner_text('#err'); print('暗い写真',t); assert t.startswith('2枚を足した') and 'つながらなかった' not in t; await end(g)
 async def camera(b,url):
     g=await page(b,url,permissions=['camera']); await g.click('#rec'); await g.wait_for_function('__C.on&&__C.kf.length>0',timeout=20000)
     n=await g.evaluate('__C.kf.length'); await g.click('#add'); await g.wait_for_function(f'__C.kf.length>{n}&&__C.kf.some(k=>k.must)',timeout=10000); 
     for s,c in[("__C.recess={need:54,done:false,at:[0,0,0]};__C.liveN=1e9",'54°以上'),("__C.recess=null;__C.kind='space'",'空間')]:
         await g.evaluate(s); await g.evaluate("c=>{ window.__cue=[]; new MutationObserver(()=>__cue.push(document.getElementById('cue').textContent)).observe(document.getElementById('cue'),{childList:true,characterData:true,subtree:true}); __cue.push(document.getElementById('cue').textContent); }",c); await g.wait_for_function('c=>__cue.some(t=>t.includes(c))',arg=c,timeout=15000)
-    await g.click('#bQuit'); await g.wait_for_function('__C.pre&&!__C.on',timeout=15000); print('撮影の開始、くぼみと空間の誘導、追加、破棄: OK'); await end(g)
+    # 一時停止: 止めている間は撮らず、再開するとすぐ1枚撮る
+    await g.evaluate("__C.kind='object'"); await g.click('#rest'); n=await g.evaluate('__C.kf.length'); assert await g.inner_text('#rest')=='再開' and await g.is_visible('#goal'); await g.wait_for_timeout(2500); assert await g.evaluate('__C.kf.length')==n; assert '一時停止' in await g.inner_text('#cue'); await g.click('#rest'); await g.wait_for_function('n=>__C.kf.length>n',arg=n,timeout=8000); assert await g.is_hidden('#goal') and await g.inner_text('#rest')=='一時停止'
+    await g.click('#bQuit'); await g.wait_for_function('__C.pre&&!__C.on',timeout=15000)
+    # 逆さ: 画面全体が回り、押し直すと戻る。撮影の画面を離れると回さない
+    T="getComputedStyle(document.getElementById('app')).rotate"
+    for m in('pano','solid','pano','solid'): await g.click(f'#mode [data-m={m}]'); await g.wait_for_timeout(150); assert await g.evaluate(T)=='none',m
+    await g.click('#bFlip'); assert await g.evaluate(T)=='180deg' and await g.get_attribute('#bFlip','aria-pressed')=='true'; y=await g.evaluate("document.getElementById('rec').getBoundingClientRect().top"); assert y<300; assert await g.evaluate('document.documentElement.scrollWidth')<=390; await g.click('#bFlip'); assert await g.evaluate(T)=='none'; print('撮影の開始、くぼみと空間の誘導、追加、破棄: OK'); await end(g)
 # カメラの一覧と切り替え、明るさの固定。偽カメラは露出を変えられないので、設定が少し遅れて反映される端末をまねる
 # 本当の露光は160×感度200なのに、自動の間は80と報告する端末。映像の明るさは露光の積で決まるものとする
 TRACK="""()=>{ window.__ae=[]; const T=MediaStreamTrack.prototype,g=T.getSettings,c0=T.getCapabilities; T.getCapabilities=function(){ return{...c0.call(this),exposureMode:['continuous','manual'],exposureTime:{min:1,max:2000,step:1},iso:{min:50,max:3200,step:1},exposureCompensation:{min:-2,max:2,step:.1},zoom:{min:.5,max:8,step:.1}}; }; T.getSettings=function(){ return{...g.call(this),exposureTime:80,iso:200,zoom:this.z||1,exposureMode:this.m||'continuous'}; };
  T.applyConstraints=async function(c){ const a=c.advanced[0]; __ae.push(a); if(a.zoom)this.z=a.zoom; if(a.exposureMode)setTimeout(()=>{ this.m=a.exposureMode; window.__E=a.exposureMode==='manual'?a.exposureTime*a.iso/32000:2**(a.exposureCompensation||0); },200); }; window.__E=1; __C.luma=()=>.2*__E; }"""
 NOAE="()=>{ const T=MediaStreamTrack.prototype,c0=T.getCapabilities; T.getCapabilities=function(){ const q=c0.call(this); for(const k of['exposureMode','exposureTime','iso','exposureCompensation'])delete q[k]; return q; }; }"
 SET="(v)=>{ const e=document.getElementById('ev'); e.value=v; e.dispatchEvent(new Event('input')); }"
+# 端末を逆さに持って撮る。ボタンを押し忘れても立体の上下が合い、押せば360°写真も指示どおりに撮れる
+async def flip(b,url):
+    g=await page(b,url); await open_(g,'#sampleB'); await g.wait_for_function(DONE,timeout=240000); a=await g.evaluate(DEPTH)
+    await g.evaluate('''async()=>{ for(const p of __S.photos){ const i=await createImageBitmap(p.blob),c=document.createElement('canvas'); c.width=p.w; c.height=p.h; const x=c.getContext('2d'); x.translate(p.w,p.h); x.rotate(Math.PI); x.drawImage(i,0,0); p.blob=await new Promise(r=>c.toBlob(r,'image/jpeg',.95)); p.top=[0,.8,-.6]; } }'''); await g.click('#bBack'); await g.click('#bMenu'); await g.click('#bSet'); await g.click('#again'); await g.wait_for_function('__S.busy',timeout=9000); await g.wait_for_function(DONE,timeout=240000)
+    r=await g.evaluate("()=>{ let s=0; for(const c of __S.info.cams)s+=c.on?c.R[4]:0; return[s/__S.info.cams.length,__S.info.cams.filter(c=>-(c.R[1]*c.t[0]+c.R[4]*c.t[1]+c.R[7]*c.t[2])>0).length,__S.info.cams.length]; }"); print('逆さの写真16枚 縦軸の向き',round(r[0],2),f'モデルより上の撮影位置 {r[1]}/{r[2]}'); assert r[0]>.3 and r[1]==r[2]
+    await end(g); g=await page(b,url); await open_(g,'#sampleP','1'); await g.wait_for_function(PEND,timeout=120000); await g.evaluate((root/'test/vcam.js').read_text(),18); await g.evaluate('window.__down=true;__S.pano=null'); await g.click('#bBack'); await g.click('#bFlip'); await g.click('#rec'); await g.wait_for_function('__C.kf.length>=3',timeout=40000); await g.screenshot(path=tempfile.gettempdir()+'/flip.png')
+    await g.wait_for_function('__C.tg&&__C.tg.length&&__C.tg.every(q=>q.ok)',timeout=150000); await g.click('#rec'); await g.evaluate('clearInterval(__vc)'); await g.wait_for_function(PEND,timeout=150000); assert await g.evaluate('!!__S.pano'),await g.inner_text('#err')
+    r=await g.evaluate("()=>{ const m=__S.pano,R=m.Rs.filter((r,i)=>r&&Math.abs(r[7])<.5); return[m.cover,Math.max(...R.map(r=>r[4])),m.off.length]; }"); print('逆さに持って撮った360°写真',r); assert r[0]>.98 and r[1]<-.7 and r[2]==0; await end(g)
 async def switch(b,url):
     # 撮影前の映像。許可があれば開いた時点で映り、画面を離れると止まる
     g=await page(b,url); g.set_default_timeout(15000); await g.wait_for_function('__C.pre&&document.getElementById("vid").videoWidth>0',timeout=15000); await g.click('#bMenu'); await g.click('#bGuide'); await g.click('#shX'); assert not await g.is_visible('#intro'); await g.reload(); await g.wait_for_function('__C.pre',timeout=15000)
@@ -125,6 +141,28 @@ async def listed(g): await g.click('#bMenu'); await g.click('#bRecs'); await g.w
 async def lit(g): # 画面の中ほど（立体や360°写真が出る所）で、背景より明るい画素の割合
     im=base64.b64encode(await g.screenshot(clip={'x':95,'y':200,'width':200,'height':300})).decode(); return await g.evaluate("async b=>{ const m=await createImageBitmap(await(await fetch('data:image/png;base64,'+b)).blob()),c=document.createElement('canvas'); c.width=m.width; c.height=m.height; const x=c.getContext('2d'); x.drawImage(m,0,0); const d=x.getImageData(0,0,c.width,c.height).data; let n=0; for(let i=0;i<d.length;i+=4)if(d[i]+d[i+1]+d[i+2]>130)n++; return n/(d.length/4); }",im)
 # 撮影の記録: 残す、開く、計算し直す、書き出す、読み込む、削除。撮影の開始と最後の地点、計算前に閉じたとき
+# 切り取りと色の調整。画面、書き出し、保存した記録のどれにも同じ形で出る
+async def edit(b,url):
+    g=await page(b,url,accept_downloads=True); await open_(g,'#sample'); await g.wait_for_function(DONE,timeout=90000); await g.evaluate('spin(false)')
+    def glb(m): n=struct.unpack('<I',m[12:16])[0]; j=json.loads(m[20:20+n]); a=j['accessors']; v=j['bufferViews'][4]; o=28+n+v['byteOffset']; return a[0]['min'],a[0]['max'],a[3]['count']//3,m[o:o+v['byteLength']]
+    async def out(): await g.click('[data-o=save]'); return glb(await save(g,'#glb'))
+    async def put(q,v): await g.evaluate("([q,v])=>{ const e=document.querySelector(q); e.value=v; e.dispatchEvent(new Event('input')); e.dispatchEvent(new Event('change')); }",[q,v])
+    X0="document.getElementById('shX').click()"; lo,hi,n,tx=await out(); await g.evaluate(X0); await g.wait_for_timeout(400); v0=await lit(g); await g.click('[data-o=edit]'); assert await g.is_disabled('#undo')
+    # つまみを指で動かす。左右のつまみは別々につかめる
+    await g.wait_for_timeout(500); r=await g.locator('#cutP .dual').first.bounding_box(); y=r['y']+r['height']/2; X=lambda f:r['x']+13+(r['width']-26)*f
+    for a,z in((0,.25),(1,.75)): await g.mouse.move(X(a),y); await g.mouse.down(); await g.mouse.move(X(z),y,steps=4); await g.mouse.up()
+    print('幅',await g.inner_text('#cut0')); os.environ.get('SHOT') and await g.screenshot(path=os.environ['SHOT']); a,z,*_=await out(); w=hi[0]-lo[0]; f=(a[0]-lo[0])/w,(z[0]-lo[0])/w; print('幅の割合',f); assert abs(f[0]-.25)<.02 and abs(f[1]-.75)<.02
+    await g.click('[data-o=edit]'); await put('#cutP .dual:nth-of-type(2) input:nth-child(1)',200); l2,h2,n2,_=await out(); f=[(l2[1]-lo[1])/(hi[1]-lo[1])]; print('高さの下端',[round(q,3) for q in f],'面',n,'→',n2); assert abs(f[0]-.2)<.01 and n2<n
+    await g.evaluate(X0); await g.wait_for_timeout(400); v1=await lit(g); print('画面に占める割合',round(v0,3),'→',round(v1,3)); assert v1<v0*.9
+    k=await g.evaluate("()=>{ const q=Edit.inside(__S.edit),b=plyBytes(),h=new TextDecoder().decode(b.slice(0,400)); let n=0; for(let i=0;i<__S.pos.length;i+=3)n+=q(__S.pos[i],__S.pos[i+1],__S.pos[i+2]); return[n,+h.match(/vertex (\\d+)/)[1],__S.pos.length/3]; }"); assert k[0]==k[1]<k[2],k
+    p=await g.evaluate("()=>{ const q=Edit.inside(__S.edit),W=390,H=document.getElementById('view').clientHeight; let n=0,o=0; for(let y=20;y<H;y+=40)for(let x=20;x<W;x+=40){ const p=hit(x,y,W,H); if(p){ n++; if(!q(...p))o++; } } return[n,o]; }"); assert p[0]>0 and p[1]==0,('切った所を計測できる',p)
+    # 向きを変えても切る位置は残り、色は書き出す画像に入る
+    await g.click('[data-o=edit]'); a=await g.evaluate('[...__S.edit.lo.map((v,i)=>v===null?0:v+__S.edit.at[i])]'); await put('#yaw',30); z=await g.evaluate('[...__S.edit.lo.map((v,i)=>v===null?0:v+__S.edit.at[i])]'); assert all(abs(q-e)<1e-6 for q,e in zip(a,z)),(a,z)
+    await g.click('#part [data-p=tone]'); await put('#t_light',60); await put('#t_sat',-100); os.environ.get('SHOT') and await g.screenshot(path=os.environ['SHOT']+'2.png'); q=await out(); assert q[3]!=tx
+    s=await g.evaluate("async a=>{ const m=await createImageBitmap(new Blob([new Uint8Array(a)],{type:'image/jpeg'})),c=new OffscreenCanvas(64,64),x=c.getContext('2d'); x.drawImage(m,0,0,64,64); const d=x.getImageData(0,0,64,64).data; let t=0; for(let i=0;i<d.length;i+=4)t=Math.max(t,Math.abs(d[i]-d[i+2])); return t; }",list(q[3])); print('鮮やかさ-100の赤と青の差',s); assert s<12
+    # 残した記録を開くと同じ調整で出る
+    await g.click('[data-s=save] .kB'); await saved(g); e=await g.evaluate('__S.edit'); await g.reload(); await listed(g); await g.click('.rec .open'); await g.wait_for_function('!!__S.mesh',timeout=30000); assert await g.evaluate('__S.edit')==e; t=await out(); assert t[2]==q[2]
+    await g.click('[data-o=edit]'); await g.click('#undo'); await g.click('#part [data-p=tone]'); await g.click('#undo'); t=await out(); assert t[2]==n and all(abs(i-j)<1e-3*w for i,j in zip(t[0]+t[1],lo+hi)),'元に戻らない'; await end(g); await g.context.close()
 async def record(b,url):
     x=await b.new_context(viewport={'width':390,'height':844},permissions=['geolocation','camera'],geolocation={'latitude':35.1,'longitude':139.1,'accuracy':8}); g=await x.new_page(); g.errs=[]; g.on('pageerror',lambda e:g.errs.append(f'{e} {e.stack}')); await g.goto(url); await open_(g,'#sample'); await g.wait_for_function(DONE,timeout=90000)
     assert await g.evaluate(ROW)==[],'デモは自動で残さない'; await g.click('[data-o=save]'); await g.click('[data-s=save] .kB'); await saved(g); S0='[__S.info.cams.length,__S.mesh.idx.length,__S.pos.length,__S.scale,__S.mesh.gaps.length,__S.A,document.getElementById("dist").textContent]'; a=await g.evaluate(S0)
@@ -167,7 +205,7 @@ async def main():
         arg=['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--use-fake-ui-for-media-stream']; b=await p.chromium.launch(executable_path=os.environ.get('CHROME'),args=arg+['--use-fake-device-for-media-stream=device-count=3']); film=tempfile.NamedTemporaryFile(suffix='.mjpeg')
         for i in range(17,29): film.write((root/f'docs/box/{i}.jpg').read_bytes()*10)
         film.flush(); b2=await p.chromium.launch(executable_path=os.environ.get('CHROME'),args=arg+['--use-fake-device-for-media-stream','--use-file-for-fake-video-capture='+film.name])
-        T={'record':lambda:record(b,url),'offline':lambda:offline(b,url),'switch':lambda:switch(b,url),'camera':lambda:camera(b,url),'demo':lambda:demo(b,url),'box':lambda:box(b2,url),'room':lambda:room(b,url),'pano18':lambda:pano(b,url,18),'pano40':lambda:pano(b,url,40)}; want=sys.argv[2].split(',') if len(sys.argv)>2 else list(T)
-        for k in(['camera'],['switch'],['offline'],['record'],['demo','box','room'],['pano18','pano40']): await asyncio.gather(*[T[n]() for n in k if n in want])  # カメラの検査は時間に敏感なので、重い計算と並べない
+        T={'record':lambda:record(b,url),'offline':lambda:offline(b,url),'switch':lambda:switch(b,url),'edit':lambda:edit(b,url),'flip':lambda:flip(b,url),'camera':lambda:camera(b,url),'demo':lambda:demo(b,url),'box':lambda:box(b2,url),'room':lambda:room(b,url),'pano18':lambda:pano(b,url,18),'pano40':lambda:pano(b,url,40)}; want=sys.argv[2].split(',') if len(sys.argv)>2 else list(T)
+        for k in(['camera'],['switch'],['offline'],['record','edit'],['demo','box','room'],['pano18','pano40']): await asyncio.gather(*[T[n]() for n in k if n in want])  # カメラの検査は時間に敏感なので、重い計算と並べない
         await b.close(); await b2.close(); print('OK')
 asyncio.run(main())

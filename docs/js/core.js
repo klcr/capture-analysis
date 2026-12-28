@@ -89,13 +89,15 @@ function resizeRGBA(src, w, h, W, H) { // 面積平均で縮小
 
 /* ---------- 特徴点 (SIFT) ---------- */
 function sift(gray, w0, h0, maxN) {
+  // 明暗差の基準は写真の明るさに比例させる。固定にすると、暗い写真で特徴点が残らず、明るさの違う写真を足せない
+  let lum=0; for(let i=0;i<gray.length;i+=7)lum+=gray[i]; const T=2.2*Math.max(.25,Math.min(1,lum/Math.ceil(gray.length/7)/90));
   const S = 3, s0 = 1.6, kk = 2**(1/S), feats = [];
   let base = blur(gray, w0, h0, Math.sqrt(s0*s0-0.25)), w = w0, h = h0;
   for (let oct=0; Math.min(w,h) >= 32 && oct < 6; oct++) {
     const G = [base];
     for (let i=1;i<S+3;i++) { const p = s0*kk**(i-1); G.push(blur(G[i-1], w, h, p*Math.sqrt(kk*kk-1))); }
     const D = []; for (let i=0;i<S+2;i++) { const d = new Float32Array(w*h), a=G[i], b=G[i+1]; for (let j=0;j<d.length;j++) d[j]=b[j]-a[j]; D.push(d); }
-    const T = 2.2, scale = 2**oct;
+    const scale = 2**oct;
     for (let s=1;s<=S;s++) {
       const A=D[s-1], B=D[s], C=D[s+1];
       for (let y=6;y<h-6;y++) for (let x=6;x<w-6;x++) {
@@ -345,11 +347,19 @@ function align(cams, pts, old) {
 }
 // 撮影中の1枚が、できているモデルのどこから撮られたかを求める
 function locate(st, img) {
-  const f=sift(toGray(img.rgba,img.w,img.h),img.w,img.h,900), h=head(f), on=st.cams.map((c,i)=>i).filter(i=>st.cams[i].on), H=st.H||(st.H=st.F.map(head));
-  const top=on.map(i=>[match(h,H[i]).length,i]).sort((a,b)=>b[0]-a[0]).slice(0,3).filter(q=>q[0]>=5), c={R:null,t:null,f0:img.f0,on:true}, cor=new Map(), rots=[];
-  for(const[,i]of top){ const m=match(f,st.F[i]); if(m.length<12)continue; const nr=(F,k,im,f0)=>[(F.x[k]-im.w/2)/f0,(F.y[k]-im.h/2)/f0], r=relPose(m.map(q=>nr(st.F[i],q[1],st.imgs[i],st.cams[i].f0)),m.map(q=>nr(f,q[0],img,c.f0)),3/c.f0); if(!r||r.inl.length<12)continue; rots.push(mm(r.R,st.cams[i].R));
-    for(const k of r.inl){ const[a,b]=m[k],t=st.tk[i][b]; if(t<0||!st.tracks[t].X)continue; const u=f.x[a]-img.w/2,v=f.y[a]-img.h/2; cor.set(a,{X:st.tracks[t].X,u,v,q:undist(c,st.sh,u,v)}); } }
-  const L=[...cor.values()], good=resect(c,st.sh,L,rots,80); return good>=12&&good>=.3*L.length?{R:c.R,t:c.t,n:good}:null;
+  const f=sift(toGray(img.rgba,img.w,img.h),img.w,img.h,1400), h=head(f), on=st.cams.map((c,i)=>i).filter(i=>st.cams[i].on), H=st.H||(st.H=st.F.map(head)), at=c=>mtv(c.R,c.t).map(v=>-v);
+  const list=on.map(i=>[match(h,H[i]).length,i]).sort((a,b)=>b[0]-a[0]), top=list.slice(0,5).filter(q=>q[0]>=4);
+  // 直前の位置に近い写真は、粗い照合で落ちても調べる
+  if(st.last){ const o=at(st.last),l=q=>norm(sub(at(st.cams[q[1]]),o)); for(const q of [...list].sort((a,b)=>l(a)-l(b)).slice(0,2))if(!top.includes(q))top.push(q); }
+  const M=top.map(([,i])=>[i,match(f,st.F[i])]).filter(q=>q[1].length>=12).sort((a,b)=>b[1].length-a[1].length).slice(0,4); if(!M.length)return st.last=null;
+  // 端末のズームやレンズが元の撮影と違うと、位置が前後にずれる。焦点距離を変えて試し、最も多くの点が合うものを採る
+  const fit=(mul,near)=>{ const c={R:null,t:null,f0:img.f0*mul,on:true}, cor=new Map(), rots=[], nr=(F,k,im,f0)=>[(F.x[k]-im.w/2)/f0,(F.y[k]-im.h/2)/f0];
+    for(const[i,m]of M){ const r=relPose(m.map(q=>nr(st.F[i],q[1],st.imgs[i],st.cams[i].f0)),m.map(q=>nr(f,q[0],img,c.f0)),3/c.f0); if(!r||r.inl.length<12)continue; rots.push(mm(r.R,st.cams[i].R));
+      for(const k of r.inl){ const[a,b]=m[k],t=st.tk[i][b]; if(t<0||!st.tracks[t].X)continue; const u=f.x[a]-img.w/2,v=f.y[a]-img.h/2; cor.set(a,{X:st.tracks[t].X,u,v,q:undist(c,st.sh,u,v)}); } }
+    const L=[...cor.values()],good=resect(c,st.sh,L,near?[near,...rots]:rots,80); if(good<12||good<.3*L.length)return null; let e=0; for(const q of L){ const p=project(c,st.sh,q.X),d=Math.hypot(p[0]-q.u,p[1]-q.v); e+=p[2]>0?Math.max(0,1-(d/3)**2):0; } return{R:c.R,t:c.t,n:good,e,part:e/L.length,mul}; };
+  const m0=st.mul||1; let b=fit(m0); if(!b||b.part<.6){ for(const k of[1.27,.79,1.6,.62]){ const q=fit(m0*k); if(q&&(!b||q.e>b.e*1.1))b=q; } }
+  if(b&&(b.part<.7||b.mul!==m0))for(const w of[1.08,1.04,1.02])for(let n=0,k=w;n<8;n++){ const q=fit(b.mul*k,b.R); if(q&&q.e>b.e*1.003)b=q; else if(k===w&&!n)k=1/w; else break; }
+  if(!b)return st.last=null; if(b.part>.6)st.mul=b.mul; st.last={R:b.R,t:b.t}; return{R:b.R,t:b.t,n:b.n};
 }
 // prev: 前回の結果。渡すと、前回の写真を動かさずに新しい写真だけを位置合わせし、最後に全体をならす
 const FEW=500; // 粗い照合に使う特徴点の数。強い順に並んでいる
@@ -538,6 +548,7 @@ function normalize(rec, imgs, scene) {
   const on=rec.cams.filter(c=>c.on); let up=[0,0,0]; for(const c of on)for(let i=0;i<3;i++)up[i]-=c.R[3+i]; up=unit(up);
   { const l=.02*on.length, A=[l,0,0,0,l,0,0,0,l]; for(const c of on)for(let i=0;i<3;i++)for(let j=0;j<3;j++)A[i*3+j]+=c.R[i]*c.R[j]; const u=solve3(A,up.map(v=>v*l)); if(u)up=unit(u); } // 水平に構えた写真の横軸と直交する向きへ寄せる
   { let g=[0,0,0]; rec.cams.forEach((c,i)=>{ if(c.on&&imgs[i].up){ const v=mtv(c.R,unit(imgs[i].up)); g=g.map((q,k)=>q+v[k]); } }); if(norm(g)>.5*on.length){ g=unit(g); const d=dot(g,up); if(Math.abs(d)>.5)up=g.map(v=>v*Math.sign(d)); } } // 加速度計の重力方向。符号は端末により逆なので映像と合わせる
+  { let g=[0,0,0],n=0; rec.cams.forEach((c,i)=>{ if(c.on&&imgs[i].top){ const v=mtv(c.R,imgs[i].top); g=g.map((q,k)=>q+v[k]); n++; } }); if(n>on.length/2&&norm(g)>.5*n&&dot(g,up)<0)up=up.map(v=>-v); } // 端末を逆さに持つと写真の上は地面を向く。向きのセンサーの上は符号が決まっている
   const c0=on[0].R, zx=unit(cross(up,[c0[6],c0[7],c0[8]])), zz=cross(zx,up), G=[...zx,...up,...zz]; // 行=新しい軸
   const bit=pick32(on), mid=[0,1,2].map(k=>median(rec.pts.map(T=>T.X[k]))), kind=scene||SHAPE.scene([...bit.keys()],Float32Array.from(rec.pts.flatMap(T=>T.X)),sight(rec,bit)).kind;
   // 空間では点の中央がカメラの横や後ろに来るため、写真ごとの点までの距離を使う
