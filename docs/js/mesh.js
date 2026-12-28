@@ -98,6 +98,61 @@ function smooth(P,F,it) { // Taubin法。縮まない平滑化
 }
 function normals(P,F) { const N=new Float32Array(P.length); for(let i=0;i<F.length;i+=3){ const a=F[i]*3,b=F[i+1]*3,c=F[i+2]*3,ux=P[b]-P[a],uy=P[b+1]-P[a+1],uz=P[b+2]-P[a+2],vx=P[c]-P[a],vy=P[c+1]-P[a+1],vz=P[c+2]-P[a+2],x=uy*vz-uz*vy,y=uz*vx-ux*vz,z=ux*vy-uy*vx; for(const q of[a,b,c]){N[q]+=x;N[q+1]+=y;N[q+2]+=z;} } for(let i=0;i<N.length;i+=3){ const l=Math.hypot(N[i],N[i+1],N[i+2])||1; N[i]/=l;N[i+1]/=l;N[i+2]/=l; } return N; }
 
+/* ---------- 平面にそろえる ---------- */
+// 点の集まりのモーメントM=[数,Σx,Σy,Σz,Σxx,Σxy,Σxz,Σyy,Σyz,Σzz]に最も合う平面 [法線,ずれ]。nは表の向き
+function plane(M,n) {
+  const c=[M[1]/M[0],M[2]/M[0],M[3]/M[0]],a=M[4]/M[0]-c[0]*c[0],b=M[5]/M[0]-c[0]*c[1],d=M[6]/M[0]-c[0]*c[2],e=M[7]/M[0]-c[1]*c[1],f=M[8]/M[0]-c[1]*c[2],g=M[9]/M[0]-c[2]*c[2],t=a+e+g||1e-30; let v=n.slice(); // 最も小さい広がりの向き。(t-C)を繰り返し掛けて求める
+  let B=[t-a,-b,-d,-b,t-e,-f,-d,-f,t-g]; for(let i=0;i<9;i++){ const Q=new Array(9); for(let y=0;y<3;y++)for(let x=0;x<3;x++)Q[y*3+x]=B[y*3]*B[x]+B[y*3+1]*B[3+x]+B[y*3+2]*B[6+x]; const m=Math.max(...Q.map(Math.abs)); B=Q.map(q=>q/m); }
+  v=[0,3,6].map(k=>B[k]*n[0]+B[k+1]*n[1]+B[k+2]*n[2]); const l=Math.hypot(...v); if(!l)return[...n,n[0]*c[0]+n[1]*c[1]+n[2]*c[2]]; v=v.map(q=>q/l); return[...v,v[0]*c[0]+v[1]*c[1]+v[2]*c[2]];
+}
+/* 凹凸がtol以内に収まる広い所を見つけ、1つの平面へ寄せる。平面どうしが接する所は、丸まった角を交線へ寄せる。
+   曲面は、区切ると幅tolの平面に見えてしまう。ずれが曲がりで説明できる所と、幅を2.5倍にすると広さが1.35倍を超える所は平面とみなさない */
+function flatten(P,F,tol,vx) {
+  const n=P.length/3,{c,a}=neighbors(n,F); let N=normals(P,F); for(let t=0;t<4;t++){ const S=new Float32Array(n*3); for(let i=0;i<n;i++){ let x=N[i*3],y=N[i*3+1],z=N[i*3+2]; for(let e=c[i];e<c[i+1];e++){ const j=a[e]*3; x+=N[j];y+=N[j+1];z+=N[j+2]; } const l=Math.hypot(x,y,z)||1; S[i*3]=x/l;S[i*3+1]=y/l;S[i*3+2]=z/l; } N=S; }
+  const rough=new Float32Array(n); for(let i=0;i<n;i++){ let m=0; for(let e=c[i];e<c[i+1];e++){ const j=a[e]*3; m+=1-N[i*3]*N[j]-N[i*3+1]*N[j+1]-N[i*3+2]*N[j+2]; } rough[i]=c[i+1]>c[i]?m/(c[i+1]-c[i]):9; }
+  const lab=new Int32Array(n).fill(-1),tried=new Uint8Array(n),mark=new Int32Array(n).fill(-1),pl=[],mom=[],least=Math.max(150,n*.002),CS=Math.cos(28/57.3); let run=0;
+  const dist=(q,i)=>q[0]*P[i*3]+q[1]*P[i*3+1]+q[2]*P[i*3+2]-q[3], put=(M,i)=>{ const x=P[i*3],y=P[i*3+1],z=P[i*3+2]; M[0]++;M[1]+=x;M[2]+=y;M[3]+=z;M[4]+=x*x;M[5]+=x*y;M[6]+=x*z;M[7]+=y*y;M[8]+=y*z;M[9]+=z*z; };
+  const wide=(q,list)=>{ run++; const l=list.slice(); for(const i of l)mark[i]=run; for(let h=0;h<l.length;h++)for(let e=c[l[h]];e<c[l[h]+1];e++){ const j=a[e]; if(mark[j]===run||lab[j]>=0||N[j*3]*q[0]+N[j*3+1]*q[1]+N[j*3+2]*q[2]<.7||Math.abs(dist(q,j))>tol*2.5)continue; mark[j]=run; l.push(j); } return l.length/list.length; };
+  for(const s of Uint32Array.from(rough,(_,i)=>i).sort((x,y)=>rough[x]-rough[y])){ if(rough[s]>.05)break; if(lab[s]>=0||tried[s])continue;
+    let q=[N[s*3],N[s*3+1],N[s*3+2],0],list=[],M; q[3]=dist(q,s); for(let pass=0;pass<4;pass++){ run++; list=[s]; mark[s]=run; M=new Float64Array(10); put(M,s); let next=40; for(let h=0;h<list.length;h++){ const i=list[h]; for(let e=c[i];e<c[i+1];e++){ const j=a[e]; if(mark[j]===run||lab[j]>=0||N[j*3]*q[0]+N[j*3+1]*q[1]+N[j*3+2]*q[2]<CS||Math.abs(dist(q,j))>tol)continue; mark[j]=run; list.push(j); put(M,j); } if(!pass&&list.length>next){ q=plane(M,q.slice(0,3)); next*=1.5; } } if(list.length<least)break; q=plane(M,q.slice(0,3)); }
+    for(const i of list)tried[i]=1; if(list.length<least||curved(P,list,q,tol)||wide(q,list)>1.35)continue; for(const i of list)lab[i]=pl.length; pl.push(q); mom.push(M); }
+  // 離れていても同じ平面に載る所（家具で分かれた壁など）は、1つの平面にまとめる
+  const to=pl.map((_,i)=>i); for(let i=0;i<pl.length;i++)for(let j=0;j<i;j++){ if(to[j]!==j||to[i]!==i)continue; const A=pl[i],B=pl[j]; if(A[0]*B[0]+A[1]*B[1]+A[2]*B[2]<.9994)continue; const ci=[1,2,3].map(k=>mom[i][k]/mom[i][0]),cj=[1,2,3].map(k=>mom[j][k]/mom[j][0]),off=(q,p)=>Math.abs(q[0]*p[0]+q[1]*p[1]+q[2]*p[2]-q[3]); if(off(A,cj)>tol||off(B,ci)>tol)continue; for(let k=0;k<10;k++)mom[j][k]+=mom[i][k]; to[i]=j; pl[j]=plane(mom[j],B.slice(0,3)); }
+  for(let i=0;i<n;i++)if(lab[i]>=0)lab[i]=to[lab[i]]; const O=P.slice(),core=lab.slice(),flat=core.reduce((s,l)=>s+(l>=0),0)/n;
+  // 角の丸まり: 近くの平面のうち、最も近い面へ寄せる。4つ隣まで
+  for(let t=0;t<4;t++){ const add=[]; for(let i=0;i<n;i++){ if(lab[i]>=0)continue; let b=-1,m=1.6*vx; for(let e=c[i];e<c[i+1];e++){ const l=lab[a[e]]; if(l<0||l===b)continue; const d=Math.abs(dist(pl[l],i)); if(d<m){m=d;b=l;} } if(b>=0)add.push([i,b]); } for(const[i,b]of add)lab[i]=b; }
+  // 片側だけが平面の所は元の形を残す。2つの平面にはさまれた帯だけを寄せる
+  { const seen=new Uint8Array(n); for(let s=0;s<n;s++){ if(core[s]>=0||lab[s]<0||seen[s])continue; const l=[s],near=new Set(); seen[s]=1; for(let h=0;h<l.length&&l.length<4000;h++)for(let e=c[l[h]];e<c[l[h]+1];e++){ const j=a[e]; if(core[j]>=0)near.add(core[j]); else if(lab[j]>=0&&!seen[j]){seen[j]=1;l.push(j);} } if(near.size<2)for(const i of l)lab[i]=-1; } }
+  for(let i=0;i<n;i++)if(lab[i]>=0){ const q=pl[lab[i]],d=dist(q,i); for(let k=0;k<3;k++)O[i*3+k]-=d*q[k]; }
+  for(let i=0;i<n;i++){ const l=lab[i]; if(l<0)continue; const o=new Set(); for(let e=c[i];e<c[i+1];e++){ const k=lab[a[e]]; if(k>l)o.add(k); } if(!o.size)continue; let x=[O[i*3],O[i*3+1],O[i*3+2]]; const qs=[l,...o].slice(0,3).map(k=>pl[k]); for(let t=0;t<60;t++)for(const q of qs){ const d=q[0]*x[0]+q[1]*x[1]+q[2]*x[2]-q[3]; x=x.map((v,k)=>v-d*q[k]); } if(Math.hypot(x[0]-O[i*3],x[1]-O[i*3+1],x[2]-O[i*3+2])<1.8*vx)O.set(x,i*3); }
+  // 平面の外側は、動かした量をなだらかに減らして段差を作らない
+  const mv=new Float32Array(n*3); for(let i=0;i<n*3;i++)mv[i]=O[i]-P[i]; for(let t=0;t<8;t++)for(let i=0;i<n;i++){ if(lab[i]>=0)continue; const m=c[i+1]-c[i]; if(!m)continue; for(let k=0;k<3;k++){ let v=0; for(let e=c[i];e<c[i+1];e++)v+=mv[a[e]*3+k]; mv[i*3+k]=v/m*.9; } } for(let i=0;i<n;i++)if(lab[i]<0)for(let k=0;k<3;k++)O[i*3+k]=P[i*3+k]+mv[i*3+k];
+  return{P:O,n:to.filter((t,i)=>t===i).length,flat,lab,planes:pl};
+}
+// 平面からのずれが、ばらつきではなく曲がりによるものか。2次の面を当て、ずれの6割以上が説明できれば曲面
+function curved(P,list,q,tol) {
+  const u0=Math.abs(q[0])<.8?[1,0,0]:[0,1,0],d=u0[0]*q[0]+u0[1]*q[1]+u0[2]*q[2],u=u0.map((v,k)=>v-d*q[k]),l=Math.hypot(...u); for(let k=0;k<3;k++)u[k]/=l; const w=[q[1]*u[2]-q[2]*u[1],q[2]*u[0]-q[0]*u[2],q[0]*u[1]-q[1]*u[0]],st=Math.max(1,list.length/3000|0),X=[]; let cx=0,cy=0; for(let i=0;i<list.length;i+=st){ const p=list[i]*3,x=P[p],y=P[p+1],z=P[p+2]; X.push([x*u[0]+y*u[1]+z*u[2],x*w[0]+y*w[1]+z*w[2],q[0]*x+q[1]*y+q[2]*z-q[3]]); cx+=X.at(-1)[0]; cy+=X.at(-1)[1]; }
+  const m=X.length; cx/=m;cy/=m; const r=Math.sqrt(X.reduce((s,p)=>s+(p[0]-cx)**2+(p[1]-cy)**2,0)/m)||1,A=Array.from({length:6},()=>new Array(7).fill(0)); let s0=0; for(const p of X){ const x=(p[0]-cx)/r,y=(p[1]-cy)/r,b=[1,x,y,x*x,x*y,y*y,p[2]]; s0+=p[2]*p[2]; for(let i=0;i<6;i++)for(let j=0;j<7;j++)A[i][j]+=b[i]*b[j]; } if(Math.sqrt(s0/m)<.3*tol)return false;
+  const G=A.map(v=>v.slice()); for(let i=0;i<6;i++){ G[i][i]+=1e-9*m; for(let j=0;j<6;j++)if(j!==i){ const f=G[j][i]/G[i][i]; for(let k=i;k<7;k++)G[j][k]-=f*G[i][k]; } } let ex=0; for(let i=0;i<6;i++)ex+=G[i][6]/G[i][i]*A[i][6]; return ex/s0>.6;
+}
+
+/* ---------- 足りない所を補う ---------- */
+/* 面に開いた穴（hole）へ、縁から内側へなめらかに続く膜を張り、未観測の升にだけ書き込む。
+   写真から何も無いと分かっている所、くぼみの口、壁だけの底（pit）、撮影範囲の外周は補わない。書いた升はEに残す */
+function bridge(P,F,D,A,g,box,crop,minW) {
+  const{lo,vx,nx,ny,nz}=g,E=new Uint8Array(D.length),ext=Math.max(...box.hi.map((v,k)=>v-box.lo[k])),done=[]; for(const L of loops(P,F)){ const r=rim(P,F,L,box,vx,crop),{V,c,ax,size,edge,flat}=r,n=V.length; if(size<2*vx||size>ext*.5||edge>n*.3||flat>-.4)continue;
+    const w=ax.map(v=>-v),u0=Math.abs(w[0])<.8?[1,0,0]:[0,1,0],d=u0[0]*w[0]+u0[1]*w[1]+u0[2]*w[2]; let u=u0.map((v,k)=>v-d*w[k]); const l=Math.hypot(...u); u=u.map(v=>v/l); const t=[w[1]*u[2]-w[2]*u[1],w[2]*u[0]-w[0]*u[2],w[0]*u[1]-w[1]*u[0]],to=p=>[u,t,w].map(q=>q[0]*(p[0]-c[0])+q[1]*(p[1]-c[1])+q[2]*(p[2]-c[2])),B=V.map(to),h=vx*.7;
+    const x0=Math.min(...B.map(p=>p[0]))-3*h,y0=Math.min(...B.map(p=>p[1]))-3*h,W=Math.ceil((Math.max(...B.map(p=>p[0]))+3*h-x0)/h)+1,H=Math.ceil((Math.max(...B.map(p=>p[1]))+3*h-y0)/h)+1,z=new Float32Array(W*H),k0=new Float32Array(W*H),inn=new Uint8Array(W*H);
+    for(let i=0;i<n;i++){ const p=B[i],q=B[(i+1)%n],m=Math.max(1,Math.ceil(Math.hypot(p[0]-q[0],p[1]-q[1])/h*2)); for(let e=0;e<m;e++){ const s=e/m,o=Math.round((p[1]+(q[1]-p[1])*s-y0)/h)*W+Math.round((p[0]+(q[0]-p[0])*s-x0)/h); z[o]+=p[2]+(q[2]-p[2])*s; k0[o]++; } } for(let o=0;o<z.length;o++)if(k0[o])z[o]/=k0[o];
+    for(let y=0;y<H;y++){ const Y=y0+y*h,X=[]; for(let i=0;i<n;i++){ const p=B[i],q=B[(i+1)%n]; if(p[1]>Y!==q[1]>Y)X.push(p[0]+(Y-p[1])/(q[1]-p[1])*(q[0]-p[0])); } X.sort((a,b)=>a-b); for(let i=0;i+1<X.length;i+=2)for(let x=Math.max(0,Math.ceil((X[i]-x0)/h));x<=(X[i+1]-x0)/h&&x<W;x++)inn[y*W+x]=1; }
+    for(let o=0;o<z.length;o++)if(!k0[o])z[o]=0; for(let it=0;it<Math.min(1500,4*Math.max(W,H));it++)for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++){ const o=y*W+x; if(k0[o])continue; const v=(z[o-1]+z[o+1]+z[o-W]+z[o+W])/4; z[o]+=1.7*(v-z[o]); }
+    const cell=(x,y,e)=>{ const X=x0+x*h,Y=y0+y*h,p=[0,1,2].map(k=>c[k]+u[k]*X+t[k]*Y+w[k]*e),i=Math.floor((p[0]-lo[0])/vx),j=Math.floor((p[1]-lo[1])/vx),k=Math.floor((p[2]-lo[2])/vx); return i<1||j<1||k<1||i>=nx-1||j>=ny-1||k>=nz-1?-1:(k*ny+j)*nx+i; };
+    let open=0,all=0; for(let y=0;y<H;y++)for(let x=0;x<W;x++){ const o=y*W+x; if(!inn[o]||k0[o])continue; const q=cell(x,y,z[o]),b=cell(x,y,z[o]-2*vx); all++; if(q>=0&&A[q]>=minW&&D[q]>1.2&&b>=0&&A[b]>=minW&&D[b]>1.2)open++; } if(!all||open>all*.2){ done.push({at:c,size,open:true}); continue; } // 膜の両側とも素通しなら、本当の穴
+    let put=0; for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++){ const o=y*W+x; if(!inn[o]&&!k0[o]&&!inn[o-1]&&!inn[o+1]&&!inn[o-W]&&!inn[o+W])continue; const sl=Math.hypot((z[o+1]-z[o-1])/(2*h),(z[o+W]-z[o-W])/(2*h),1); for(let e=-3.2;e<=3.2;e+=.5){ const q=cell(x,y,z[o]+e*vx*sl); if(q<0||A[q]>=minW&&!E[q])continue; const i=q%nx,j=(q/nx|0)%ny,k=q/nx/ny|0,p=to([lo[0]+(i+.5)*vx,lo[1]+(j+.5)*vx,lo[2]+(k+.5)*vx]),X=Math.max(0,Math.min(W-1.01,(p[0]-x0)/h)),Y=Math.max(0,Math.min(H-1.01,(p[1]-y0)/h)),a=X|0,b=Y|0,r=X-a,s=Y-b,m=b*W+a; D[q]=Math.max(-2.2,Math.min(2.5,(p[2]-((z[m]*(1-r)+z[m+1]*r)*(1-s)+(z[m+W]*(1-r)+z[m+W+1]*r)*s))/sl/vx)); A[q]=minW*1.01; E[q]=1; put++; } }
+    if(put)done.push({at:c,size}); }
+  return{E,done};
+}
+
 /* ---------- 簡略化 (二次誤差による辺の縮約) ---------- */
 function simplify(P0,F0,target) {
   const n=P0.length/3,P=Float64Array.from(P0),Q=new Float64Array(n*10); let F=Uint32Array.from(F0);
@@ -188,6 +243,12 @@ function loops(P,F) {
     if(path.length>8){ let l=0; for(let i=1;i<path.length;i++)l+=gap(path[i][0],path[i-1][0]); if(gap(s,a)<l*.05)L.push(path); } }
   return L; // 輪ごとに [頂点, その辺を持つ面]
 }
+// 輪の中心c、向きax、まわりの面の向きnm、内側へ続く向きinw、大きさsize。flatが-1に近ければ、面に開いた穴
+function rim(P,F,L,box,vx,crop) {
+  const pt=v=>[P[v*3],P[v*3+1],P[v*3+2]],un=a=>{ const l=Math.hypot(...a)||1; return a.map(v=>v/l); },dt=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],sb=(a,b)=>a.map((v,i)=>v-b[i]),V=L.map(q=>pt(q[0])),n=V.length,c=[0,1,2].map(k=>V.reduce((s,p)=>s+p[k],0)/n),a=[0,0,0],nm=[0,0,0],inw=[0,0,0]; let conc=0,edge=0;
+  for(let i=0;i<n;i++){ const p=sb(V[i],c),q=sb(V[(i+1)%n],c); a[0]+=(p[1]*q[2]-p[2]*q[1])/2; a[1]+=(p[2]*q[0]-p[0]*q[2])/2; a[2]+=(p[0]*q[1]-p[1]*q[0])/2; const f=L[i][1]*3,[x,y,z]=[pt(F[f]),pt(F[f+1]),pt(F[f+2])],u=sb(y,x),w=sb(z,x),m=un([u[1]*w[2]-u[2]*w[1],u[2]*w[0]-u[0]*w[2],u[0]*w[1]-u[1]*w[0]]); for(let k=0;k<3;k++){ nm[k]+=m[k]/n; inw[k]+=((x[k]+y[k]+z[k])/3-V[i][k])/n; } conc-=dt(m,un(p))/n; if(V[i].some((v,k)=>(crop||k!==1)&&(v-box.lo[k]<2.5*vx||box.hi[k]-v<2.5*vx)))edge++; }
+  const S=Math.hypot(...a),ax=un(a); return{V,c,nm,inw,conc,edge,size:2*Math.sqrt(S/Math.PI),ax,flat:dt(ax,nm)};
+}
 /* 欠落とは、写真が足りずに面が切れている所。撮影範囲の外周は含めない。ただし空間では、壁の上端で切れた所を天井の欠落として残す。返り値は大きい順
    hole: 面に開いた穴  pit: 壁だけがあり、底や天井が無い所
    eye: 欠落が見える撮影位置。遮る物が無く、既存の撮影位置に近い所を選ぶ
@@ -197,10 +258,8 @@ function gaps(P,F,box,cams,g,D,A,crop) {
   const near=C.map(c=>Math.hypot(...sb(c,box.lo.map((v,k)=>(v+box.hi[k])/2)))).sort((a,b)=>a-b)[C.length>>1], camY=C.map(c=>c[1]).sort((a,b)=>a-b);
   const cell=p=>{ const i=Math.floor((p[0]-lo[0])/vx),j=Math.floor((p[1]-lo[1])/vx),k=Math.floor((p[2]-lo[2])/vx); return i<0||j<0||k<0||i>=nx||j>=ny||k>=nz?-1:(k*ny+j)*nx+i; };
   const clear=(a,b)=>{ const d=sb(b,a),n=Math.ceil(Math.hypot(...d)/vx/.8); for(let i=1;i<n-3;i++){ const q=cell(a.map((v,k)=>v+d[k]*i/n)); if(q>=0&&A[q]>=.12&&D[q]<0)return false; } return true; }; // aからbの手前まで、面に遮られないか
-  for(const L of loops(P,F)){ const V=L.map(q=>pt(q[0])),n=V.length,c=[0,1,2].map(k=>V.reduce((s,p)=>s+p[k],0)/n),a=[0,0,0],nm=[0,0,0],inw=[0,0,0]; let conc=0,edge=0;
-    for(let i=0;i<n;i++){ const p=sb(V[i],c),q=sb(V[(i+1)%n],c); a[0]+=(p[1]*q[2]-p[2]*q[1])/2; a[1]+=(p[2]*q[0]-p[0]*q[2])/2; a[2]+=(p[0]*q[1]-p[1]*q[0])/2; const f=L[i][1]*3,[x,y,z]=[pt(F[f]),pt(F[f+1]),pt(F[f+2])],u=sb(y,x),w=sb(z,x),m=un([u[1]*w[2]-u[2]*w[1],u[2]*w[0]-u[0]*w[2],u[0]*w[1]-u[1]*w[0]]); for(let k=0;k<3;k++){ nm[k]+=m[k]/n; inw[k]+=((x[k]+y[k]+z[k])/3-V[i][k])/n; } conc-=dt(m,un(p))/n; if(V[i].some((v,k)=>(crop||k!==1)&&(v-box.lo[k]<2.5*vx||box.hi[k]-v<2.5*vx)))edge++; }
-    const S=Math.hypot(...a),size=2*Math.sqrt(S/Math.PI),ax=un(a); if(size<Math.max(5*vx,ext*.025)||edge>n*.3)continue;
-    const flat=dt(ax,nm); let kind,dir; if(flat<-.4){ kind='hole'; dir=ax.map(v=>-v); } else if(flat<.4&&conc>.25&&Math.abs(dt(ax,un(inw)))>.2){ kind='pit'; dir=dt(ax,inw)>0?ax:ax.map(v=>-v); } else continue;
+  for(const L of loops(P,F)){ const{V,c,nm,inw,conc,edge,size,ax,flat}=rim(P,F,L,box,vx,crop),n=V.length; if(size<Math.max(5*vx,ext*.025)||edge>n*.3)continue;
+    let kind,dir; if(flat<-.4){ kind='hole'; dir=ax.map(v=>-v); } else if(flat<.4&&conc>.25&&Math.abs(dt(ax,un(inw)))>.2){ kind='pit'; dir=dt(ax,inw)>0?ax:ax.map(v=>-v); } else continue;
     // 輪の内側の代表点。縁と中央の間に取る
     const T=[c]; for(let i=0;i<8;i++){ const p=V[Math.floor(i*n/8)]; T.push(p.map((v,k)=>c[k]+(v-c[k])*.6)); }
     const sees=(e,q,cs)=>T.filter(p=>{ const d=un(sb(e,p)); return dt(d,dir)>cs&&clear(e,p); }).length;
@@ -226,9 +285,14 @@ async function build(views,pos,cams,imgs,opt,say,pool) {
   // 32枚ずつに分けて足し合わせる。1つのWorkerへ渡す量を、枚数によらず抑えるため
   const lite=views.map(v=>({W:v.W,H:v.H,f:v.f,R:v.R,t:v.t,z:v.z,mask:v.mask,cs:prep(v)})),J=8,Q=Math.ceil(views.length/32),jobs=[]; for(let q=0;q<Q;q++)for(let i=0;i<J;i++)jobs.push({kind:'tsdf',views:lite.filter((_,n)=>n%Q===q),g,k0:Math.floor(g.nz*i/J),k1:Math.floor(g.nz*(i+1)/J)}); const out=await pool(jobs,k=>say('面を作る',k/jobs.length*.6,''));
   const D=new Float32Array(g.nx*g.ny*g.nz),A=new Float32Array(D.length); jobs.forEach((b,n)=>{ const o=b.k0*g.nx*g.ny,q=out[n]; for(let i=0;i<q.D.length;i++){ const w=q.A[i]; if(!w)continue; const a=A[o+i]+w; D[o+i]=(D[o+i]*A[o+i]+q.D[i]*w)/a; A[o+i]=a; } out[n]=null; });
-  patch(D,A,g,.12,3); calmD(D,A,g,.12,2); let m=extract(D,A,g,.12); if(m.F.length<300)throw new Error('深度が足りない。'); say('面を作る',.7,''); m=dropSmall(m.P,m.F,.02); m=fillHoles(m.P,m.F,vx*14); m.P=smooth(m.P,m.F,10); const raw=m.F.length/3; say('面を作る',.8,'');
-  m=simplify(m.P,m.F,opt.faces*grow); const lack=gaps(m.P,m.F,box,cams,g,D,A,opt.crop); say('写真を貼る',.1,`${(m.F.length/3).toLocaleString()}面`);
-  const t=texture(m.P,m.F,cams,imgs,vx*2.5,grow>1.5?Math.max(4096,opt.tex):opt.tex); return{...t,raw,box,base:extent(pos,views,1,opt.crop,opt.groups),vx,gaps:lack};
+  patch(D,A,g,.12,3); calmD(D,A,g,.12,2); let m=extract(D,A,g,.12),fix=null,lack=null; if(m.F.length<300)throw new Error('深度が足りない。'); say('面を作る',.7,''); m=dropSmall(m.P,m.F,.02);
+  if(opt.fill){ const q=fillHoles(m.P,m.F,vx*14); const P=smooth(q.P,q.F,4); lack=gaps(P,q.F,box,cams,g,D,A,opt.crop); fix=bridge(P,q.F,D,A,g,box,opt.crop,.12); if(fix.done.some(d=>!d.open)){ m=extract(D,A,g,.12); m=dropSmall(m.P,m.F,.02); } }
+   m=fillHoles(m.P,m.F,vx*14); m.P=smooth(m.P,m.F,10); let flat=null; if(opt.flat>0){ flat=flatten(m.P,m.F,opt.flat*vx,vx); m.P=flat.P; } const raw=m.F.length/3; say('面を作る',.8,'');
+  m=simplify(m.P,m.F,opt.faces*grow); lack||=gaps(m.P,m.F,box,cams,g,D,A,opt.crop); // 補っても、写真が足りないことは変わらない。欠落は補う前の面で数える
+  say('写真を貼る',.1,`${(m.F.length/3).toLocaleString()}面`);
+  const t=texture(m.P,m.F,cams,imgs,vx*2.5,grow>1.5?Math.max(4096,opt.tex):opt.tex); const est=new Uint8Array(t.pos.length/3); if(fix)for(let i=0;i<est.length;i++){ const[a,b,c]=[0,1,2].map(k=>Math.floor((t.pos[i*3+k]-g.lo[k])/vx)); let n=0; for(let z=-1;z<2;z++)for(let y=-1;y<2;y++)for(let x=-1;x<2;x++){ const q=((c+z)*g.ny+b+y)*g.nx+a+x; if(fix.E[q])n++; } est[i]=n>13?1:0; }
+  let ea=0,al=0; for(let i=0;i<t.idx.length;i+=3){ const[a,b,c]=[0,1,2].map(k=>t.idx[i+k]*3),p=t.pos,u=[0,1,2].map(k=>p[b+k]-p[a+k]),v=[0,1,2].map(k=>p[c+k]-p[a+k]),S=Math.hypot(u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]); al+=S; ea+=S*(est[a/3]+est[b/3]+est[c/3])/3; }
+  return{...t,est,filled:fix?{n:fix.done.filter(d=>!d.open).length,open:fix.done.filter(d=>d.open).length,share:ea/al}:null,flat:flat&&{n:flat.n,share:flat.flat,tol:opt.flat*vx},raw,box,base:extent(pos,views,1,opt.crop,opt.groups),vx,gaps:lack};
 }
-return{build,tsdf,region,gaps,loops,prep,extract,simplify,fillHoles,smooth,dropSmall,normals,borders,texture}; })();
+return{build,flatten,tsdf,region,gaps,loops,prep,extract,simplify,fillHoles,smooth,dropSmall,normals,borders,texture}; })();
 if(typeof module!=='undefined')module.exports=Mesh;

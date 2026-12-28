@@ -47,6 +47,9 @@ async def box(b,url):
     # 関係の無い写真は統合せず、モデルを変えない
     n=await g.evaluate('[__S.photos.length,__S.mesh.idx.length]'); await g.evaluate("async()=>{ const d=new DataTransfer(); for(let i=1;i<4;i++)d.items.add(new File([await(await fetch(`room/${i}.jpg`)).blob()],i+'.jpg',{type:'image/jpeg'})); const f=document.getElementById('files2'); f.files=d.files; f.dispatchEvent(new Event('change')); }"); await g.wait_for_function("document.getElementById('err').textContent.includes('つながらない')&&"+IDLE,timeout=90000); assert n==await g.evaluate('[__S.photos.length,__S.mesh.idx.length]'); print('無関係の写真:',await g.inner_text('#err'))
     await g.click('[data-o=range]'); await g.evaluate("()=>{const r=document.getElementById('rng');r.value=60;r.oninput()}"); v=await g.evaluate('__S.mesh.vx'); await g.click('#redo'); await g.wait_for_function('!__S.busy',timeout=90000); assert await g.evaluate('__S.mesh.vx')<=v
+    # 平面をそろえる、欠けた面を補う。どちらも切れば元の面に戻る
+    assert not await g.is_visible('#rM'); await g.click('[data-o=range]'); await g.check('#even'); await g.check('#fill'); assert 'cm' in await g.inner_text('#tolV'); assert await g.evaluate('document.documentElement.scrollWidth')<=390; await g.click('#redo'); await g.wait_for_function('!__S.busy',timeout=90000); f=await g.evaluate('[__S.mesh.flat.n,__S.mesh.filled]'); r=await g.evaluate(DEPTH); await g.click('[data-o=info]'); print('面の処理',f,await g.inner_text('#rM'),f"深さ {r['depth']:.2f}cm"); assert f[0]>=5 and abs(r['depth']-11.4)<.6 and r['above']==0
+    await g.click('[data-o=range]'); await g.uncheck('#even'); await g.uncheck('#fill'); await g.click('#redo'); await g.wait_for_function('!__S.busy',timeout=90000); assert await g.evaluate('!__S.mesh.flat&&!__S.mesh.filled')
     for t in '5324': await g.click(f'#tabs [data-n="{t}"]')
     await end(g)
 # 部屋の内寸(cm)。面の頂点の端から2%の位置の差で測る。写真に天井は無く、写るのは高さ約210cmまで。それを超えたら、見ていない面を作っている
