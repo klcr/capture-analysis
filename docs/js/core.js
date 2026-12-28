@@ -505,7 +505,7 @@ async function dense(rec, imgs, opt, say, pool, old={}) {
 }
 
 // 並列に回せる仕事。画面側が複数の Worker に配る
-const work=j=>j.kind==='sift'?sift(j.g,j.w,j.h,j.n):j.kind==='match'?match(j.A,j.B):j.kind==='near'?j.Bs.map(B=>match(j.A,B).length):j.kind==='warp'?PANO.warp(j):j.kind==='fill'?PANO.fill(j):j.kind==='plane'?PANO.plane(j):j.kind==='tsdf'?MESH.tsdf(j):depthMap(j.V,j.nbs,j.a,j.b,j.D);
+const work=j=>j.kind==='sift'?sift(j.g,j.w,j.h,j.n):j.kind==='match'?match(j.A,j.B):j.kind==='near'?j.Bs.map(B=>match(j.A,B).length):j.kind==='warp'?PANO.warp(j):j.kind==='fill'?PANO.fill(j):j.kind==='plane'?PANO.plane(j):j.kind==='knit'?PANO.match(j):j.kind==='tsdf'?MESH.tsdf(j):depthMap(j.V,j.nbs,j.a,j.b,j.D);
 // 判定では1枚を1ビットで表すため、32枚を超えたら均等に選ぶ。写真の番号→ビットの番号
 // 撮影しながら進める計算。1枚届くたびに、特徴点、前後との照合、離れた写真との照合の順に片付け、写真の番号で引けるように残す。
 // 本計算は、済んだ分を引き、残りだけを計算する。立体と360°で共通

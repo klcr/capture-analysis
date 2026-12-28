@@ -34,6 +34,8 @@ async def save(g,i):
 async def demo(b,url):
     g=await page(b,url); await open_(g,'#demo')
     await g.wait_for_function(DONE,timeout=180000); await g.click('[data-o=info]'); cams=await g.inner_text('#rC'); note=await g.inner_text('#fN'); print(cams,note,sep='\n')
+    await g.evaluate('spin(true)'); y=await g.evaluate('String(mat())'); await g.wait_for_timeout(500); assert await g.evaluate('String(mat())')!=y,'立体が回らない'; await g.evaluate('spin(false)')
+    w=await g.evaluate("()=>{ const k=__C.imu; __C.imu=[{t:1,w:[10,0,0],gy:true},{t:9,w:[90,0,0],gy:true}]; const r=turning(1.02); __C.imu=k; return r; }"); assert abs(w[0]-.1745)<.001 and abs(w[1])+abs(w[2])<1e-6,w  # 撮った瞬間の回る速さ
     a,n=map(int,cams.split('/')); assert a>=n*.8; assert '実寸: 加速度から求めた' in note; assert await g.inner_text('#rK')=='物' and not await g.evaluate('!!__S.info.recess')
     await g.click('[data-o=save]'); z=await save(g,'#ply'); print('PLY zip',len(z)); assert len(z)>1e5
     m=await save(g,'#glb'); assert m[:4]==b'glTF' and struct.unpack('<I',m[8:12])[0]==len(m); j=json.loads(m[20:20+struct.unpack('<I',m[12:16])[0]]); f=j['accessors'][3]['count']//3; print('GLB',len(m),f,'面'); assert f>5000 and j['images']
@@ -102,7 +104,7 @@ ANG="async()=>{ const T=await(await fetch('pano/poses.json')).json(),R=__S.pano.
 PEND="__S.pano&&!__S.busy||!document.getElementById('err').hidden"
 async def pano(b,url,f35):
     g=await page(b,url); await open_(g,'#sampleP','1'); await g.wait_for_function(PEND,timeout=120000); assert await g.evaluate('!!__S.pano'),await g.inner_text('#err')
-    out=lambda:g.evaluate("['pC','pN','pS','pF','pE','pL'].map(i=>document.getElementById(i).textContent)"); r=await out(); e=await g.evaluate(ANG); print('360°サンプル',r,f'向きの誤差 最大{e:.2f}°（正解の焦点距離27.7mm）'); assert r[:4]==['100%','31/31','8192×4096','28mm'] and e<2
+    out=lambda:g.evaluate("['pC','pN','pS','pF','pE','pL','pK'].map(i=>document.getElementById(i).textContent)"); r=await out(); e=await g.evaluate(ANG); print('360°サンプル',r,f'向きの誤差 最大{e:.2f}°（正解の焦点距離27.7mm）'); assert r[:4]==['100%','31/31','8192×4096','28mm'] and e<2; a,c=map(int,r[6].split('/')); assert c>100 and a>=c*.95,r[6]
     await g.click('[data-o=psave]'); j=await save(g,'#pSave'); assert j[:2]==b'\xff\xd8' and b'ProjectionType="equirectangular"' in j[:4000] and b'FullPanoWidthPixels="8192"' in j[:4000]; assert await g.evaluate("async()=>{ const b=await createImageBitmap(await __S.pano.blob); return b.width===8192&&b.height===4096; }"); assert len(j)==await g.evaluate('__S.pano.blob.size'); print('360° JPEG',len(j))
     await g.click('#tabsP [data-n="7"]'); await g.click('#tabsP [data-n="6"]')
     await g.evaluate((root/'test/vcam.js').read_text(),f35); await g.evaluate('__S.pano=null'); await g.click('#bBack'); assert await g.get_attribute('#mode [data-m=pano]','aria-pressed')=='true'; await g.click('#rec')
