@@ -6,8 +6,8 @@ const axis=c=>[c.R[6],c.R[7],c.R[8]], center=c=>[0,1,2].map(j=>-(c.R[j]*c.t[0]+c
 
 /* 撮影の定義。対象: 外から一点を囲む。空間: 中から外を見回す */
 const DEF={
-  object:{name:'物',shots:16,max:28,crop:true,cull:false},
-  space:{name:'空間',shots:28,max:48,crop:false,cull:true},
+  object:{name:'物',shots:16,crop:true,cull:false},
+  space:{name:'空間',shots:28,crop:false,cull:true},
 };
 // 光軸が最も近づく点を求め、各写真がその点を物の距離で見ているかを数える
 function scene(cams,pos,vis){

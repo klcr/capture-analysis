@@ -368,15 +368,15 @@ async function reconstruct(imgs, opt, say, pool, prev) {
   const N=imgs.length, n0=prev?prev.F.length:0, F=[...(prev?.F||[]),...await pool(imgs.slice(n0).map(m=>({key:m.id&&`s${m.id}:${m.w}x${m.h}`,kind:'sift',g:toGray(m.rgba,m.w,m.h),w:m.w,h:m.h,n:opt.maxFeat})),k=>say('特徴点を検出',k/(N-n0),`${k}/${N-n0}枚`))];
   const known=(prev?imgs.slice(0,n0):imgs).every(m=>m.known), from=prev&&!imgs.slice(n0).every(m=>m.known)?n0:undefined, th=known?1.5:2.5;
   const list=[]; for(let i=0;i<N;i++)for(let j=i+1;j<N;j++)if(i<n0?false:N-n0<=8||j-i<=4||!prev&&N-(j-i)<=1)list.push([i,j]);
-  if(N>32||prev){ // 離れた写真どうしは、少ない特徴点で粗く照合し、有望な組だけを本照合へ回す
+  if(N>8||prev){ // 離れた写真どうしは、少ない特徴点で粗く照合し、有望な組だけを本照合へ回す。撮影の順だけに頼ると、数枚ぶれただけで前後が切れ、片方が丸ごと落ちる
     const H=F.map(head), has=new Set(list.map(p=>p.join())), js=imgs.map((_,j)=>j).slice(Math.max(1,n0)), near=await pool(js.map(j=>({kind:'near',A:H[j],Bs:H.slice(0,j),keys:imgs[j].id&&imgs.slice(0,j).map(m=>`n${m.id}:${imgs[j].id}`)})),k=>say('写真どうしを照合',.3*k/js.length,`候補 ${k}/${js.length}枚`));
     js.forEach((j,k)=>{ const add=(l,n)=>l.sort((a,b)=>b[0]-a[0]).slice(0,n).forEach(([c,i])=>{ if(c>=5&&!has.has(i+','+j)){has.add(i+','+j);list.push([i,j]);} }), all=near[k].map((c,i)=>[c,i]); add(all.filter(q=>q[1]<n0),6); add(all.filter(q=>q[1]>=n0&&j-q[1]>4),4); }); }
   const found=await pool(list.map(([i,j])=>({kind:'match',A:F[i],B:F[j],key:imgs[j].id&&`m${imgs[i].id}:${imgs[j].id}`})),k=>say('写真どうしを照合',k/list.length,`${k}/${list.length}組`));
   // 焦点距離の仮定をmul倍して組み立てる
-  const build=mul=>{ seed=1;
+  const build=(mul,only)=>{ seed=1;
   const cams=imgs.map((m,i)=>i<n0?{...prev.cams[i]}:{R:[1,0,0,0,1,0,0,0,1],t:[0,0,0],f0:m.f0*mul,on:false}), sh=prev?{...prev.sh}:{g:0,k1:0,k2:0};
   const nrm=F.map((f,i)=>{ const o=[]; for(let k=0;k<f.n;k++)o.push([(f.x[k]-imgs[i].w/2)/cams[i].f0,(f.y[k]-imgs[i].h/2)/cams[i].f0]); return o; });
-  const pairs=[...(prev?.pairs||[])], np=pairs.length; list.forEach(([i,j],k)=>{ const m=found[k]; if(m.length<16)return;
+  const pairs=[...(prev?.pairs||[])], np=pairs.length; list.forEach(([i,j],k)=>{ const m=found[k]; if(m.length<16||only&&!(only.has(i)&&only.has(j)))return;
     const r=relPose(m.map(q=>nrm[i][q[0]]),m.map(q=>nrm[j][q[1]]),th/Math.sqrt(cams[i].f0*cams[j].f0)); if(!r||r.inl.length<16||r.inl.length<.2*m.length)return;
     pairs.push({i,j,R:r.R,t:r.t,ang:r.ang,front:r.front,m:r.inl.map(q=>m[q])}); });
   if(pairs.length===np)throw new Error(prev?'できているモデルとつながらない。モデルが写る写真から始める。':'写真どうしがつながらない。隣と7割重ねて撮り直す。');
@@ -409,7 +409,9 @@ async function reconstruct(imgs, opt, say, pool, prev) {
   const local=i=>{ const c=new Map(); for(const t of tk[i])if(t>=0&&tracks[t].X)for(const o of tracks[t].obs)if(o[0]!==i)c.set(o[0],(c.get(o[0])||0)+1); const free=new Set([i,...[...c].filter(([j])=>j>=n0).sort((a,b)=>b[1]-a[1]).slice(0,6).map(q=>q[0])]); bundle(cams,sh,live().filter(T=>T.obs.some(o=>free.has(o[0]))),8,{sg:.04,huber:2,free,from}); };
 
   let non=2, full=0; if(prev){ triAll(4,1.5); prune(4); non=cams.filter(c=>c.on).length; }
-  else { const score=p=>p.m.length*(p.front/p.m.length)*Math.min(1,p.ang/8)*(p.ang<1.5?.05:1); pairs.sort((a,b)=>score(b)-score(a));
+  else { const score=p=>p.m.length*(p.front/p.m.length)*Math.min(1,p.ang/8)*(p.ang<1.5?.05:1); // つながりの最も大きいまとまりから始める
+  const top=imgs.map((_,i)=>i),root=a=>{ while(top[a]!==a)a=top[a]=top[top[a]]; return a; }; for(const p of pairs)top[root(p.i)]=root(p.j); const size=new Array(N).fill(0); top.forEach((_,i)=>size[root(i)]++);
+  pairs.sort((a,b)=>size[root(b.i)]-size[root(a.i)]||score(b)-score(a));
   let ok=false;
   for(const p of pairs.slice(0,6)){ cams.forEach(c=>c.on=false); tracks.forEach(T=>{T.X=null;T.obs=[];}); Object.assign(sh,{g:0,k1:0,k2:0});
     cams[p.i].R=[1,0,0,0,1,0,0,0,1]; cams[p.i].t=[0,0,0]; cams[p.j].R=p.R; cams[p.j].t=p.t.slice(); cams[p.i].on=cams[p.j].on=true;
@@ -432,8 +434,14 @@ async function reconstruct(imgs, opt, say, pool, prev) {
   return { cams, sh, pts:P, rms:Math.sqrt(e/n), feats:F.map(f=>f.n), pairs:pairs.length, F, plist:pairs, tk, tracks }; };
   // 焦点距離が不明なまま広角や望遠で撮ると、26mmの仮定から始めた計算は、途中で写真を落とすか、全部つながっても歪んだ形で落ち着く。
   // 1割を超えて落ちるか、画素の誤差が大きいときは、別の仮定からもやり直す。つながった枚数がほぼ同じなら、誤差の小さい方を採る
-  let best=null, err=null; const count=r=>r.cams.filter(c=>c.on).length, fine=r=>count(r)>=.9*N&&r.rms<.6;
-  for(const mul of known||prev?[1]:[1,1.4,.7,1.9,.5]){ if(mul!==1)say('カメラ位置を復元',.5,'焦点距離を変えて再計算'); try{ const r=build(mul),a=best?count(best):0,b=count(r); if(!best||b>a*1.08||b>=a*.92&&r.rms<best.rms)best=r; }catch(e){ err||=e; } if(best&&fine(best))break; }
+  const count=r=>r.cams.filter(c=>c.on).length, tryAll=(muls,n,only,best,err)=>{ const fine=r=>count(r)>=.9*n&&r.rms<.6;
+    for(const mul of muls){ if(best&&fine(best))break; if(mul!==1)say('カメラ位置を復元',.5,'焦点距離を変えて再計算'); try{ const r=build(mul,only),a=best?count(best):0,b=count(r); r.mul=mul; if(!best||b>a*1.08||b>=a*.92&&r.rms<best.rms)best=r; }catch(e){ err||=e; } } return{best,err,ok:!!best&&fine(best)}; };
+  const rest=[1.4,.7,1.9,.5]; let{best,err,ok}=tryAll([1],N);
+  if(!ok&&!known&&!prev){ if(N<=32)({best,err}=tryAll(rest,N,null,best,err));
+    else { // 枚数が多いと組み直しに時間がかかる。よくつながる20枚で焦点距離を見極め、違っていたときだけ全体を組み直す
+      const w=new Map(); list.forEach(([i,j],k)=>w.set(i*N+j,found[k].length)); const W=(i,j)=>w.get(Math.min(i,j)*N+Math.max(i,j))||0, deg=imgs.map((_,i)=>imgs.reduce((s,_,j)=>s+W(i,j),0)), only=new Set([deg.indexOf(Math.max(...deg))]);
+      while(only.size<20){ let b=-1,m=15; for(let i=0;i<N;i++)if(!only.has(i)){ let c=0; for(const j of only)c=Math.max(c,W(i,j)); if(c>m){m=c;b=i;} } if(b<0)break; only.add(b); }
+      const t=tryAll([1,...rest],only.size,only).best; if(t&&t.mul!==1||!best)({best,err}=tryAll(t?[t.mul]:rest,N,null,best,err)); } }
   if(!best)throw err; return best;
 }
 
