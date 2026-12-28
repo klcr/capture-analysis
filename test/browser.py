@@ -1,12 +1,19 @@
 # pip install playwright && playwright install chromium ; python3 test/browser.py [URL]
-# 引数は[URL] [検査の名前をコンマで区切ったもの]。名前は camera switch demo box room pano18 pano40
+# 引数は[URL] [検査の名前をコンマで区切ったもの]。名前は camera switch offline demo box room pano18 pano40
 # 模擬撮影、360°写真（サンプルの合成と、広角・望遠寄りの仮想カメラでの撮影）、カメラ撮影の開始と誘導、箱（斜め上16枚→カメラで底を補完）、部屋（一周→写真で床の穴を補完）を検査する
-import asyncio, functools, http.server, json, os, pathlib, struct, sys, tempfile, threading
+import asyncio, functools, hashlib, http.server, json, os, pathlib, re, struct, sys, tempfile, threading
 from playwright.async_api import async_playwright
 root=pathlib.Path(__file__).resolve().parent.parent
 class H(http.server.SimpleHTTPRequestHandler):
     def translate_path(self,p): return super().translate_path(p.replace('/repo/','/',1))  # Pagesと同じく /リポジトリ名/ の下で配信
     def log_message(self,*a): pass
+    down=bump=False  # offlineの検査だけが使う。downは圏外、bumpは中身の違う新しい版
+    def do_GET(self):
+        if H.down: self.close_connection=True; return self.connection.close()
+        n=self.path.split('?')[0].replace('/repo/','')
+        if not H.bump or n not in('js/app.js','sw.js'): return super().do_GET()
+        d=root/'docs'; new=(d/'js/app.js').read_bytes()+b'\nwindow.__NEW=1;'; t=(d/'sw.js').read_text(); F=json.loads(re.search(r'const FILES=(\[.*?\]);',t)[1].replace("'",'"')); v=hashlib.sha256(b''.join(new if f=='js/app.js' else (d/f).read_bytes() for f in F)).hexdigest()[:12]
+        o=new if n=='js/app.js' else re.sub(r"const VERSION='.*?'",f"const VERSION='{v}'",t).encode(); self.send_response(200); self.send_header('Content-Type','text/javascript'); self.send_header('Content-Length',str(len(o))); self.end_headers(); self.wfile.write(o)
 DONE="__S.views.length>0&&!__S.busy||!document.getElementById('err').hidden"
 # 周回の中心の軸で内底の高さを、まわりで縁の高さを測り、くぼみの深さ(cm)を返す。軸の上に底より高い面があれば口がふさがっている
 DEPTH='''()=>{ const S=__S,k=S.scale,P=S.mesh.pos,c=S.info.cams.slice(0,16).map(c=>[0,2].map(j=>-(c.R[j]*c.t[0]+c.R[3+j]*c.t[1]+c.R[6+j]*c.t[2]))),m=[0,1].map(j=>c.reduce((s,p)=>s+p[j],0)/c.length),a=[],b=[];
@@ -103,6 +110,17 @@ async def pano(b,url,f35):
     await g.wait_for_function('__C.kf.length>=2',timeout=30000); await g.evaluate('__jig=true'); await g.wait_for_function('__C.shake>25',timeout=8000); n=await g.evaluate('__C.kf.length'); await g.wait_for_function("document.getElementById('cue').textContent==='揺れている / 止める'",timeout=15000); await g.wait_for_timeout(1500); assert await g.evaluate('__C.kf.length')==n; await g.evaluate('__jig=false'); await g.wait_for_function('n=>__C.kf.length>n',arg=n,timeout=8000); print('揺れている間は撮らない: OK')
     await g.wait_for_function('__C.tg&&__C.tg.length&&__C.tg.every(q=>q.ok)',timeout=150000); n=await g.evaluate('__C.kf.length'); a=await g.evaluate('[__C.ahead,__C.map.z.filter(v=>v>0).length/__C.map.z.length]'); print('撮影中に進んだ計算',a[0],f'小さな全景 {a[1]:.0%}'); assert a[0]['n']>=n*3 and a[1]>.95; t=await g.evaluate("()=>{ window.__st=[]; new MutationObserver(()=>{ const s=document.getElementById('stageN').textContent; if(__st.at(-1)?.[0]!==s)__st.push([s,performance.now()|0]); }).observe(document.getElementById('stageN'),{childList:true}); }"); await g.click('#rec'); await g.evaluate('clearInterval(__vc)')
     await g.wait_for_function(PEND,timeout=150000); assert await g.evaluate('!!__S.pano'),await g.inner_text('#err'); r=await out(); print(f'360°撮影 {f35}mm 自動撮影{n}枚',r,'秒',await g.evaluate("__st.map((q,i)=>i?q[1]-__st[i-1][1]:0).join()+' '+__st.map(q=>q[0]).join()")); assert int(r[0][:-1])>=98 and abs(int(r[3][:-2])/f35-1)<.05; await end(g)
+# 圏外で開き直し、デモを計算できるか。手元では、新しい版の知らせと更新も通す
+async def offline(b,url):
+    x=await b.new_context(viewport={'width':390,'height':844}); g=await x.new_page(); g.errs=[]; g.on('pageerror',lambda e:g.errs.append(str(e))); u=url+'#sw'; await g.goto(u); await g.wait_for_function('!!navigator.serviceWorker.controller',timeout=60000); await g.click('#bMenu'); await g.wait_for_function("document.getElementById('appN').textContent.includes('圏外でも開く')"); await g.click('#shX')
+    await open_(g,'#sample'); await g.wait_for_function(DONE,timeout=90000)
+    await x.set_offline(True)
+    if 'localhost' in url: H.down=True
+    await g.reload(); assert await g.evaluate("fetch('js/none.js').then(()=>0,()=>1)")==1,'圏外になっていない'; assert await g.is_visible('#bMenu'); await open_(g,'#sample'); await g.wait_for_function(DONE,timeout=90000); f=await g.evaluate('__S.mesh?.idx.length/3'); print('圏外での計算',f,'面'); assert f and f>1000
+    await g.click('#bBack'); await g.click('#bMenu'); await g.click('#sampleB'); await g.wait_for_function("!document.getElementById('err').hidden",timeout=20000); print('保存していないデモ:',await g.inner_text('#err'))
+    if 'localhost' in url:
+        H.down=False; H.bump=True; await x.set_offline(False); await g.reload(); await g.wait_for_function("document.getElementById('bMenu').classList.contains('new')",timeout=30000); assert await g.evaluate('typeof __NEW')=='undefined','知らせる前に新しい版へ変わった'; await g.click('#bMenu'); print('更新',await g.inner_text('#appN')); os.environ.get('SHOT') and await g.screenshot(path=os.environ['SHOT']); await g.click('#bUp'); await g.wait_for_function('typeof __NEW!=="undefined"',timeout=30000); assert await g.evaluate("caches.keys().then(k=>k.filter(n=>n.startsWith('core-')).length)")==1; H.bump=False
+    await end(g); await x.close()
 async def main():
     url=sys.argv[1] if len(sys.argv)>1 and sys.argv[1] else None
     if not url:
@@ -111,7 +129,7 @@ async def main():
         arg=['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--use-fake-ui-for-media-stream']; b=await p.chromium.launch(executable_path=os.environ.get('CHROME'),args=arg+['--use-fake-device-for-media-stream=device-count=3']); film=tempfile.NamedTemporaryFile(suffix='.mjpeg')
         for i in range(17,29): film.write((root/f'docs/box/{i}.jpg').read_bytes()*10)
         film.flush(); b2=await p.chromium.launch(executable_path=os.environ.get('CHROME'),args=arg+['--use-fake-device-for-media-stream','--use-file-for-fake-video-capture='+film.name])
-        T={'switch':lambda:switch(b,url),'camera':lambda:camera(b,url),'demo':lambda:demo(b,url),'box':lambda:box(b2,url),'room':lambda:room(b,url),'pano18':lambda:pano(b,url,18),'pano40':lambda:pano(b,url,40)}; want=sys.argv[2].split(',') if len(sys.argv)>2 else list(T)
-        for k in(['camera'],['switch'],['demo','box','room'],['pano18','pano40']): await asyncio.gather(*[T[n]() for n in k if n in want])  # カメラの検査は時間に敏感なので、重い計算と並べない
+        T={'offline':lambda:offline(b,url),'switch':lambda:switch(b,url),'camera':lambda:camera(b,url),'demo':lambda:demo(b,url),'box':lambda:box(b2,url),'room':lambda:room(b,url),'pano18':lambda:pano(b,url,18),'pano40':lambda:pano(b,url,40)}; want=sys.argv[2].split(',') if len(sys.argv)>2 else list(T)
+        for k in(['camera'],['switch'],['offline'],['demo','box','room'],['pano18','pano40']): await asyncio.gather(*[T[n]() for n in k if n in want])  # カメラの検査は時間に敏感なので、重い計算と並べない
         await b.close(); await b2.close(); print('OK')
 asyncio.run(main())
