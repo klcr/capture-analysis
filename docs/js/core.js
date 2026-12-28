@@ -365,7 +365,7 @@ function locate(st, img) {
 const FEW=500; // 粗い照合に使う特徴点の数。強い順に並んでいる
 const head=f=>({n:Math.min(f.n,FEW),d:f.d.slice(0,Math.min(f.n,FEW)*128)});
 async function reconstruct(imgs, opt, say, pool, prev) {
-  const N=imgs.length, n0=prev?prev.F.length:0, F=[...(prev?.F||[]),...await pool(imgs.slice(n0).map(m=>({key:m.id&&`s${m.id}:${m.w}x${m.h}`,kind:'sift',g:toGray(m.rgba,m.w,m.h),w:m.w,h:m.h,n:opt.maxFeat})),k=>say('特徴点を検出',k/(N-n0),`${k}/${N-n0}枚`))];
+  const N=imgs.length, n0=prev?prev.F.length:0, F=[...(prev?.F||[]),...await pool(imgs.slice(n0).map(m=>({key:m.id&&`s${m.id}:${m.w}x${m.h}`,kind:'sift',g:m.rgba?toGray(m.rgba,m.w,m.h):null,w:m.w,h:m.h,n:opt.maxFeat})),k=>say('特徴点を検出',k/(N-n0),`${k}/${N-n0}枚`))];
   const known=(prev?imgs.slice(0,n0):imgs).every(m=>m.known), from=prev&&!imgs.slice(n0).every(m=>m.known)?n0:undefined, th=known?1.5:2.5;
   const list=[]; for(let i=0;i<N;i++)for(let j=i+1;j<N;j++)if(i<n0?false:N-n0<=8||j-i<=4||!prev&&N-(j-i)<=1)list.push([i,j]);
   if(N>8||prev){ // 離れた写真どうしは、少ない特徴点で粗く照合し、有望な組だけを本照合へ回す。撮影の順だけに頼ると、数枚ぶれただけで前後が切れ、片方が丸ごと落ちる
@@ -373,11 +373,12 @@ async function reconstruct(imgs, opt, say, pool, prev) {
     js.forEach((j,k)=>{ const add=(l,n)=>l.sort((a,b)=>b[0]-a[0]).slice(0,n).forEach(([c,i])=>{ if(c>=5&&!has.has(i+','+j)){has.add(i+','+j);list.push([i,j]);} }), all=near[k].map((c,i)=>[c,i]); add(all.filter(q=>q[1]<n0),6); add(all.filter(q=>q[1]>=n0&&j-q[1]>4),4); }); }
   const found=await pool(list.map(([i,j])=>({kind:'match',A:F[i],B:F[j],key:imgs[j].id&&`m${imgs[i].id}:${imgs[j].id}`})),k=>say('写真どうしを照合',k/list.length,`${k}/${list.length}組`));
   // 焦点距離の仮定をmul倍して組み立てる
-  const build=(mul,only)=>{ seed=1;
+  // warm: 撮影中に求めた位置。渡すと、そこから続きを組み立てる
+  const build=(mul,only,warm)=>{ seed=1;
   const cams=imgs.map((m,i)=>i<n0?{...prev.cams[i]}:{R:[1,0,0,0,1,0,0,0,1],t:[0,0,0],f0:m.f0*mul,on:false}), sh=prev?{...prev.sh}:{g:0,k1:0,k2:0};
   const nrm=F.map((f,i)=>{ const o=[]; for(let k=0;k<f.n;k++)o.push([(f.x[k]-imgs[i].w/2)/cams[i].f0,(f.y[k]-imgs[i].h/2)/cams[i].f0]); return o; });
   const pairs=[...(prev?.pairs||[])], np=pairs.length; list.forEach(([i,j],k)=>{ const m=found[k]; if(m.length<16||only&&!(only.has(i)&&only.has(j)))return;
-    const r=relPose(m.map(q=>nrm[i][q[0]]),m.map(q=>nrm[j][q[1]]),th/Math.sqrt(cams[i].f0*cams[j].f0)); if(!r||r.inl.length<16||r.inl.length<.2*m.length)return;
+    const key=imgs[j].id&&!prev?`r${imgs[i].id}:${imgs[j].id}:${mul}:${cams[i].f0}:${cams[j].f0}`:''; let r=memo.get(key); if(r===undefined){ r=relPose(m.map(q=>nrm[i][q[0]]),m.map(q=>nrm[j][q[1]]),th/Math.sqrt(cams[i].f0*cams[j].f0)); if(key)memo.set(key,r); } if(!r||r.inl.length<16||r.inl.length<.2*m.length)return;
     pairs.push({i,j,R:r.R,t:r.t,ang:r.ang,front:r.front,m:r.inl.map(q=>m[q])}); });
   if(pairs.length===np)throw new Error(prev?'できているモデルとつながらない。モデルが写る写真から始める。':'写真どうしがつながらない。隣と7割重ねて撮り直す。');
   // 対応点を全写真でつなぐ
@@ -409,6 +410,8 @@ async function reconstruct(imgs, opt, say, pool, prev) {
   const local=i=>{ const c=new Map(); for(const t of tk[i])if(t>=0&&tracks[t].X)for(const o of tracks[t].obs)if(o[0]!==i)c.set(o[0],(c.get(o[0])||0)+1); const free=new Set([i,...[...c].filter(([j])=>j>=n0).sort((a,b)=>b[1]-a[1]).slice(0,6).map(q=>q[0])]); bundle(cams,sh,live().filter(T=>T.obs.some(o=>free.has(o[0]))),8,{sg:.04,huber:2,free,from}); };
 
   let non=2, full=0; if(prev){ triAll(4,1.5); prune(4); non=cams.filter(c=>c.on).length; }
+  else if(warm){ Object.assign(sh,warm.sh); imgs.forEach((m,i)=>{ const q=warm.at.get(m.id); if(q){ cams[i].R=q.R.slice(); cams[i].t=q.t.slice(); cams[i].on=true; } }); full=non=cams.filter(c=>c.on).length;
+    triAll(4,1.5); if(live().length<20)throw new Error('続きから組み立てられない'); ba(opt.light?4:8,2); prune(4); triAll(4,1.5); }
   else { const score=p=>p.m.length*(p.front/p.m.length)*Math.min(1,p.ang/8)*(p.ang<1.5?.05:1); // つながりの最も大きいまとまりから始める
   const top=imgs.map((_,i)=>i),root=a=>{ while(top[a]!==a)a=top[a]=top[top[a]]; return a; }; for(const p of pairs)top[root(p.i)]=root(p.j); const size=new Array(N).fill(0); top.forEach((_,i)=>size[root(i)]++);
   pairs.sort((a,b)=>size[root(b.i)]-size[root(a.i)]||score(b)-score(a));
@@ -427,16 +430,20 @@ async function reconstruct(imgs, opt, say, pool, prev) {
     if(good<12||good<.3*cor.length){ fail.set(bi,non); continue; }
     c.on=true; non++; reobs(); triAll(4,1.5); if(!prev&&(non<=16||non>=full*1.25)){ ba(8,2); full=non; } else local(bi); prune(4); }
   if(prev&&!cams.some((c,i)=>i>=n0&&c.on))throw new Error('できているモデルとつながらない。モデルが写る写真から始める。');
-  say('全体を調整',.3,''); triAll(4,1.5); reobs(); ba(25,1.5); prune(2.5); triAll(2.5,1.5); say('全体を調整',.7,''); ba(25,1); prune(2);
+  if(opt.light){ triAll(4,1.5); reobs(); ba(6,1.5); prune(2.5); triAll(2.5,1.5); } else {
+  say('全体を調整',.3,''); triAll(4,1.5); reobs(); ba(25,1.5); prune(2.5); triAll(2.5,1.5); say('全体を調整',.7,''); ba(25,1); prune(2); }
   const P=live(); if(P.length<20)throw new Error('手がかりになる模様が足りない。模様のある面を、重なりを増やして撮り直す。');
   let e=0,n=0; for(const T of P)for(const o of T.obs){ const q=project(cams[o[0]],sh,T.X); e+=(q[0]-o[1])**2+(q[1]-o[2])**2; n++; }
   if(prev)align(cams,P,prev.cams); for(const c of cams)delete c.f1;
   return { cams, sh, pts:P, rms:Math.sqrt(e/n), feats:F.map(f=>f.n), pairs:pairs.length, F, plist:pairs, tk, tracks }; };
   // 焦点距離が不明なまま広角や望遠で撮ると、26mmの仮定から始めた計算は、途中で写真を落とすか、全部つながっても歪んだ形で落ち着く。
   // 1割を超えて落ちるか、画素の誤差が大きいときは、別の仮定からもやり直す。つながった枚数がほぼ同じなら、誤差の小さい方を採る
-  const count=r=>r.cams.filter(c=>c.on).length, tryAll=(muls,n,only,best,err)=>{ const fine=r=>count(r)>=.9*n&&r.rms<.6;
-    for(const mul of muls){ if(best&&fine(best))break; if(mul!==1)say('カメラ位置を復元',.5,'焦点距離を変えて再計算'); try{ const r=build(mul,only),a=best?count(best):0,b=count(r); r.mul=mul; if(!best||b>a*1.08||b>=a*.92&&r.rms<best.rms)best=r; }catch(e){ err||=e; } } return{best,err,ok:!!best&&fine(best)}; };
-  const rest=[1.4,.7,1.9,.5]; let{best,err,ok}=tryAll([1],N);
+  const count=r=>r.cams.filter(c=>c.on).length, tryAll=(muls,n,only,best,err,warm)=>{ const fine=r=>count(r)>=.9*n&&r.rms<.6;
+    for(const mul of muls){ if(best&&fine(best))break; if(mul!==1)say('カメラ位置を復元',.5,'焦点距離を変えて再計算'); try{ const r=build(mul,only,warm),a=best?count(best):0,b=count(r); r.mul=mul; if(!best||b>a*1.08||b>=a*.92&&r.rms<best.rms)best=r; }catch(e){ err||=e; } } return{best,err,ok:!!best&&fine(best)}; };
+  const rest=[1.4,.7,1.9,.5], warm=prev?null:opt.warm;
+  if(warm){ const r=tryAll([warm.mul],N,null,null,null,warm); if(r.ok||opt.light&&r.best&&!opt.wide)return r.best; if(opt.light&&!opt.wide)throw r.err; } // 撮影中の位置から始めて、うまくいかなければ最初から組み立てる
+  if(opt.light){ const r=tryAll(opt.wide&&!known?[1,...rest]:[1],N); if(!r.best)throw r.err; return r.best; }
+  let{best,err,ok}=tryAll([1],N);
   if(!ok&&!known&&!prev){ if(N<=32)({best,err}=tryAll(rest,N,null,best,err));
     else { // 枚数が多いと組み直しに時間がかかる。よくつながる20枚で焦点距離を見極め、違っていたときだけ全体を組み直す
       const w=new Map(); list.forEach(([i,j],k)=>w.set(i*N+j,found[k].length)); const W=(i,j)=>w.get(Math.min(i,j)*N+Math.max(i,j))||0, deg=imgs.map((_,i)=>imgs.reduce((s,_,j)=>s+W(i,j),0)), only=new Set([deg.indexOf(Math.max(...deg))]);
@@ -490,19 +497,28 @@ function speckle(v) { // 奥行きのつながった小さな飛び地は、物�
   const{W,H,z,mask}=v,N=W*H,seen=new Uint8Array(N),st=new Int32Array(N),lim=Math.max(20,N*.0009);
   for(let s=0;s<N;s++){ if(!mask[s]||seen[s])continue; let n=0,h=0; st[n++]=s; seen[s]=1; while(h<n){ const q=st[h++],x=q%W,y=q/W|0; for(const[p,ok]of[[q-1,x>0],[q+1,x<W-1],[q-W,y>0],[q+W,y<H-1]])if(ok&&mask[p]&&!seen[p]&&Math.abs(z[p]-z[q])<.02*z[q]){seen[p]=1;st[n++]=p;} } if(n<lim)for(let i=0;i<n;i++)mask[st[i]]=0; }
 }
+const lite=v=>({W:v.W,H:v.H,f:v.f,g:v.g,R:v.R,t:v.t});
+// 立ち止まって撮った写真どうしは視差が無く、深度を決められず検査にもならないので、隣に選ばない
+function beside(i,ids,ctr,vis,n){ const sc=[]; for(const j of ids)if(j!==i){ const A=[]; for(const T of vis[i])if(T.obs.some(o=>o[0]===j))A.push(Math.acos(Math.min(1,dot(unit(sub(T.X,ctr[i])),unit(sub(T.X,ctr[j])))))*57.3); if(A.length<8)continue; const a=median(A); if(a<1.5)continue; sc.push([A.length*Math.exp(-((a-11)**2)/(2*(a<11?5:14)**2)),j]); }
+  return sc.sort((a,b)=>b[0]-a[0]).slice(0,n).map(s=>s[1]); }
+function band(v,nb,c,ctr,T,planes){ const z=Float64Array.from(T,T=>mv(v.R,T.X)[2]+v.t[2]).sort(), a=z[Math.floor(z.length*.01)]*.82, b=z[Math.floor(z.length*.98)]*1.35; let px=0; for(const j of nb){ const B=norm(sub(c,ctr[j])); px=Math.max(px,B*v.f*(1/a-1/b)); } return{a,b,D:Math.max(48,Math.min(planes,Math.round(px)))}; }
+// 撮影中の深度を、撮影後の位置と焦点距離でも使えるか確かめる。同じ画素から隣の写真へ移した点が、前後で0.3画素以内に収まるときだけ、大きさを合わせて使う
+function moved(q,v,V,imgs,sh){ if(!q||q.W!==v.W||q.H!==v.H)return null; const at=q.nb.map(n=>imgs.findIndex((m,j)=>m.id===n.id&&V[j])); if(at.some(j=>j<0)||v.nb.slice(0,2).some(j=>!at.includes(j)))return null;
+  const rel=(R0,t0,R1,t1)=>{ const R=mm(R1,tr(R0)); return{R,t:sub(t1,mv(R,t0))}; }, L=q.nb.map(n=>rel(q.R,q.t,n.R,n.t)), M=at.map(j=>rel(v.R,v.t,V[j].R,V[j].t)), s=M.reduce((a,m)=>a+norm(m.t),0)/L.reduce((a,m)=>a+norm(m.t),0);
+  const bend=(x,y,f,k)=>{ const r=x*x+y*y,d=f*(1+k.k1*r+k.k2*r*r); return[x*d,y*d]; }, flat=(u,w,f,k)=>undist({f0:f},{g:0,k1:k.k1,k2:k.k2},u,w), E=[], st=Math.max(1,Math.floor(q.z.length/400));
+  for(let i=st>>1;i<q.z.length;i+=st){ if(q.conf[i]<70)continue; const x=(i%q.W+.5-q.W/2)/q.f,y=((i/q.W|0)+.5-q.H/2)/q.f,[u,w]=bend(x,y,q.f,q.sh),[X,Y]=flat(u,w,v.f,sh); E.push(Math.hypot(X*v.f-x*q.f,Y*v.f-y*q.f)*.6);
+    L.forEach((l,k)=>{ const a=mv(l.R,[x*q.z[i],y*q.z[i],q.z[i]]).map((c,n)=>c+l.t[n]),z=q.z[i]*s,b=mv(M[k].R,[X*z,Y*z,z]).map((c,n)=>c+M[k].t[n]); if(a[2]<=0||b[2]<=0)return E.push(9); const m=V[at[k]],p=bend(a[0]/a[2],a[1]/a[2],q.nb[k].f,q.sh),r=bend(b[0]/b[2],b[1]/b[2],m.f,sh); if(Math.abs(p[0])<m.W/2&&Math.abs(p[1])<m.H/2)E.push(Math.hypot(p[0]-r[0],p[1]-r[1])); }); }
+  if(E.length<60)return null; E.sort((a,b)=>a-b); return E[Math.floor(E.length*.9)]<.3?{z:q.z.map(z=>z*s),conf:q.conf,nb:at}:null; }
 // old: 前回の深度。写真の位置がほぼ同じなら計算し直さずに使う
-async function dense(rec, imgs, opt, say, pool, old={}) {
+async function dense(rec, imgs, opt, say, pool, old={}, deep=null) {
+  let reused=0;
   const ids=rec.cams.map((c,i)=>i).filter(i=>rec.cams[i].on), V={}, ctr={}; for(const i of ids){ V[i]=prepDense(imgs[i],rec.cams[i],rec.sh,opt.size); ctr[i]=mtv(V[i].R,V[i].t).map(v=>-v); }
   const vis={}; for(const i of ids)vis[i]=[]; for(const T of rec.pts)for(const o of T.obs)vis[o[0]].push(T);
-  const jobs=[], own=[], lite=v=>({W:v.W,H:v.H,f:v.f,g:v.g,R:v.R,t:v.t});
-  // 立ち止まって撮った写真どうしは視差が無く、深度を決められず検査にもならないので、隣に選ばない
-  ids.forEach(i=>{ const v=V[i], sc=[];
-    for(const j of ids)if(j!==i){ const A=[]; for(const T of vis[i])if(T.obs.some(o=>o[0]===j))A.push(Math.acos(Math.min(1,dot(unit(sub(T.X,ctr[i])),unit(sub(T.X,ctr[j])))))*57.3); if(A.length<8)continue; const a=median(A); if(a<1.5)continue; sc.push([A.length*Math.exp(-((a-11)**2)/(2*(a<11?5:14)**2)),j]); }
-    sc.sort((a,b)=>b[0]-a[0]); v.nb=sc.slice(0,opt.nb).map(s=>s[1]); if(!v.nb.length||vis[i].length<10)return;
+  const jobs=[], own=[];
+  ids.forEach(i=>{ const v=V[i]; v.nb=beside(i,ids,ctr,vis,opt.nb); if(!v.nb.length||vis[i].length<10)return;
     const q=old[i]; if(q?.z&&q.W===v.W&&norm(sub(ctr[i],mtv(q.R,q.t).map(v=>-v)))<.004&&q.R.every((r,k)=>Math.abs(r-v.R[k])<.003)){ v.z=q.z; v.conf=q.conf; v.ck=[...new Set([...v.nb,...q.nb])]; return; }
-    const z=Float64Array.from(vis[i],T=>mv(v.R,T.X)[2]+v.t[2]).sort(), a=z[Math.floor(z.length*.01)]*.82, b=z[Math.floor(z.length*.98)]*1.35;
-    let px=0; for(const j of v.nb){ const B=norm(sub(ctr[i],ctr[j])); px=Math.max(px,B*v.f*(1/a-1/b)); } const D=Math.max(48,Math.min(opt.planes,Math.round(px)));
-    own.push(v); jobs.push({kind:'depth',V:lite(v),nbs:v.nb.map(j=>lite(V[j])),a,b,D}); });
+    const e=deep&&moved(deep.get(imgs[i].id),v,V,imgs,rec.sh); if(e){ v.z=e.z; v.conf=e.conf; v.ck=[...new Set([...v.nb,...e.nb])]; reused++; return; }
+    own.push(v); jobs.push({kind:'depth',V:lite(v),nbs:v.nb.map(j=>lite(V[j])),...band(v,v.nb,ctr[i],ctr,vis[i],opt.planes)}); });
   const zs=await pool(jobs,k=>say('深度を計算',k/jobs.length,`${k}/${jobs.length}枚`)); zs.forEach((q,k)=>Object.assign(own[k],q));
   // 隣の写真の深度と一致する画素だけを採る
   const has=ids.filter(i=>V[i].z);
@@ -519,7 +535,7 @@ async function dense(rec, imgs, opt, say, pool, old={}) {
   const M=acc.length/7, keep=[]; const nk=new Map(); const kf=(a,b,c)=>((a&0xffff)*65536+(b&0xffff))*65536+(c&0xffff), cs=vx*3; for(let k=0;k<M;k++){ const n=acc[k*7+6]; const q=kf(Math.floor(acc[k*7]/n/cs),Math.floor(acc[k*7+1]/n/cs),Math.floor(acc[k*7+2]/n/cs)); nk.set(q,(nk.get(q)||0)+1); }
   for(let k=0;k<M;k++){ const n=acc[k*7+6],a=Math.floor(acc[k*7]/n/cs),b=Math.floor(acc[k*7+1]/n/cs),c=Math.floor(acc[k*7+2]/n/cs); let s=0; for(let x=-1;x<2;x++)for(let y=-1;y<2;y++)for(let z=-1;z<2;z++)s+=nk.get(kf(a+x,b+y,c+z))||0; if(s>=14)keep.push(k); }
   const pos=new Float32Array(keep.length*3), col=new Uint8Array(keep.length*3); keep.forEach((k,m)=>{ const n=acc[k*7+6]; for(let c=0;c<3;c++){pos[m*3+c]=acc[k*7+c]/n;col[m*3+c]=acc[k*7+3+c]/n;} });
-  return { V, views:has.map(i=>({id:i,W:V[i].W,H:V[i].H,f:V[i].f,R:V[i].R,t:V[i].t,z:V[i].z,mask:V[i].mask,rgba:V[i].rgba,cover:V[i].mask.reduce((s,v)=>s+v,0)/V[i].mask.length})), pos, col };
+  return { V, reused, views:has.map(i=>({id:i,W:V[i].W,H:V[i].H,f:V[i].f,R:V[i].R,t:V[i].t,z:V[i].z,mask:V[i].mask,rgba:V[i].rgba,cover:V[i].mask.reduce((s,v)=>s+v,0)/V[i].mask.length})), pos, col };
 }
 
 // 並列に回せる仕事。画面側が複数の Worker に配る
@@ -530,17 +546,36 @@ const work=j=>j.kind==='sift'?sift(j.g,j.w,j.h,j.n):j.kind==='match'?match(j.A,j
 const memo=new Map();
 const recall=pool=>async(jobs,tick)=>{ const out=jobs.map(j=>j.key?memo.get(j.key):undefined),rest=[]; jobs.forEach((j,i)=>{ if(out[i]!==undefined)return; if(!j.keys)return rest.push([i,j]); const have=out[i]=j.keys.map(k=>memo.get(k)),miss=have.map((_,k)=>k).filter(k=>have[k]===undefined); if(miss.length)rest.push([i,{kind:j.kind,A:j.A,Bs:miss.map(k=>j.Bs[k])},miss]); });
   const n=jobs.length-rest.length; if(n)tick(n); (await pool(rest.map(r=>r[1]),k=>tick(n+k))).forEach((r,k)=>{ const[i,,miss]=rest[k]; if(miss)miss.forEach((m,q)=>out[i][m]=r[q]); else out[i]=r; }); return out; };
-const ahead=(()=>{ let shots=[],Q=[[],[],[],[]],on=false,wide=0; const wait=()=>Q.reduce((s,q)=>s+q.length,0);
+const ahead=(()=>{ let shots=[],Q=[[],[],[],[]],on=false,L=null,slow=false,busy=null,tried=5; const wait=()=>Q.reduce((s,q)=>s+q.length,0);
   const pair=(a,b)=>{ const k=`m${a.id}:${b.id}`; if(!memo.has(k))memo.set(k,match(a.f,b.f)); };
   // 1つの仕事: [処理]。先の列ほど急ぐ。特徴点は、照合の前に必ず済む
-  const push=(m,o,base)=>{ if(!shots.length&&base)shots=base.imgs.map((q,i)=>({id:q.id,f:base.F[i],h:head(base.F[i]),old:true})); const s={id:m.id,pose:m.pose},j=shots.push(s)-1,n0=shots.filter(q=>q.old).length; const job=o.pano?PANO.prep(m,{toGray,shrink:resizeRGBA}):{g:toGray(m.rgba,m.w,m.h),w:m.w,h:m.h,n:o.maxFeat,key:`s${m.id}:${m.w}x${m.h}`};
+  const push=(m,o,base)=>{ if(!shots.length&&base)shots=base.imgs.map((q,i)=>({id:q.id,f:base.F[i],h:head(base.F[i]),old:true})); const s={id:m.id,pose:m.pose,w:m.w,h0:m.h,f0:m.f0,known:m.known,top:m.top,up:m.up,o},j=shots.push(s)-1,n0=shots.filter(q=>q.old).length; const job=o.pano?PANO.prep(m,{toGray,shrink:resizeRGBA}):{g:toGray(m.rgba,m.w,m.h),w:m.w,h:m.h,n:o.maxFeat,key:`s${m.id}:${m.w}x${m.h}`};
+    const lv=o.live&&!n0,Q1=lv?Q[0]:Q[1],Q2=lv?Q[0]:Q[2]; // 撮影中に位置まで求めるときは、1枚ずつ照合まで終える
+    if(lv){ const k=Math.min(1,(o.live>1?o.size:160)/Math.max(m.w,m.h)); s.W=Math.round(m.w*k); s.H=Math.round(m.h*k); s.px=resizeRGBA(m.rgba,m.w,m.h,s.W,s.H); }
     Q[0].push(()=>{ s.f=sift(job.g,job.w,job.h,job.n); s.h=head(s.f); memo.set(job.key,s.f); job.g=null; });
-    const dot=(a,b)=>a[6]*b[6]+a[7]*b[7]+a[8]*b[8]; for(let i=n0;i<j;i++)if(o.pano?i===j-1||s.pose&&shots[i].pose&&dot(s.pose,shots[i].pose)>.72:j-i<=4)Q[1].push(()=>pair(shots[i],s));
-    const c=[]; for(let i=0;i<j;i++)Q[2].push(()=>{ const n=match(s.h,shots[i].h).length; memo.set(`n${shots[i].id}:${s.id}`,n); c.push([n,i]); });
-    Q[2].push(()=>{ const best=(l,n)=>l.filter(q=>q[0]>=(o.pano?6:5)).sort((a,b)=>b[0]-a[0]).slice(0,n).forEach(q=>Q[3].push(()=>pair(shots[q[1]],s))); if(o.pano)best(c,7); else{ best(c.filter(q=>q[1]<n0),6); best(c.filter(q=>q[1]>=n0&&j-q[1]>4),4); } });
-    if(!o.pano&&!n0&&j>=28)for(;wide<=j;wide++){ const b=shots[wide]; for(let i=Math.max(0,wide-8);i<wide-4;i++)Q[3].push(()=>pair(shots[i],b)); } }; // 枚数が多いと間引くので、間引いた後に隣り合う組も照合しておく
-  const step=(tell)=>{ const q=Q.find(q=>q.length); if(!q){ on=false; return tell(0,memo.size); } q.shift()(); tell(wait(),memo.size); setTimeout(step,0,tell); };
-  return{push:(m,o,base,tell)=>{ push(m,o,base); if(!on){ on=true; setTimeout(step,0,tell); } },stop:()=>{ Q=[[],[],[],[]]; shots=[]; wide=0; },clear:()=>memo.clear()}; })();
+    const dot=(a,b)=>a[6]*b[6]+a[7]*b[7]+a[8]*b[8]; for(let i=n0;i<j;i++)if(o.pano?i===j-1||s.pose&&shots[i].pose&&dot(s.pose,shots[i].pose)>.72:j-i<=4)Q1.push(()=>pair(shots[i],s));
+    const c=[]; for(let i=0;i<j;i++)Q2.push(()=>{ const n=match(s.h,shots[i].h).length; memo.set(`n${shots[i].id}:${s.id}`,n); c.push([n,i]); });
+    Q2.push(()=>{ const best=(l,n)=>l.filter(q=>q[0]>=(o.pano?6:5)).sort((a,b)=>b[0]-a[0]).slice(0,n).forEach(q=>Q[3].push(()=>pair(shots[q[1]],s))); if(o.pano)best(c,7); else{ best(c.filter(q=>q[1]<n0),6); best(c.filter(q=>q[1]>=n0&&j-q[1]>4),4); } Q[3].push(()=>{ s.done=true; }); }); };
+  // 照合の済んだ写真までで位置を求める。前回の位置から続け、写真が増えて合わなくなったら焦点距離も見直す
+  const pose=async tell=>{ const n=shots.findIndex(s=>!s.done),S=n<0?shots:shots.slice(0,n),o=S[0].o,imgs=S.map(s=>({id:s.id,w:s.w,h:s.h0,f0:s.f0,known:s.known,top:s.top,up:s.up})); let rec=null,msg='';
+    const go=wide=>reconstruct(imgs,{maxFeat:o.maxFeat,light:true,warm:L?.at?L:null,wide},()=>{},recall(async(j,t)=>j.map((q,i)=>{ const r=work(q); t(i+1); return r; }))),fine=r=>r.cams.filter(c=>c.on).length>=.9*S.length&&r.rms<.8;
+    try{ rec=await go(false); }catch(e){ msg=e.message; } if((!rec||!fine(rec))&&S.length>=8&&S.length<=20&&S.length>=tried*1.6){ tried=S.length; try{ const r=await go(true); if(!rec||r.cams.filter(c=>c.on).length>rec.cams.filter(c=>c.on).length)rec=r; }catch{} }
+    const deep=L?.deep||new Map(); L={n:S.length,deep,at:L?.at,sh:L?.sh,mul:L?.mul,rec:L?.rec}; if(!rec)return tell({type:'live',n:S.length,msg});
+    L={n:S.length,deep,mul:rec.mul,sh:{...rec.sh},at:new Map(S.flatMap((s,i)=>rec.cams[i].on?[[s.id,{R:rec.cams[i].R,t:rec.cams[i].t}]]:[])),rec}; view(S,rec,tell); };
+  // 画面の小さな図に出す点と位置
+  const view=(S,rec,tell)=>{ const r={cams:rec.cams.map(c=>({...c,R:[...c.R],t:[...c.t]})),pts:rec.pts.map(T=>({X:[...T.X],obs:T.obs}))},c0=c=>mtv(c.R,c.t).map(v=>-v),on=rec.cams.map((c,i)=>i).filter(i=>rec.cams[i].on),kind=normalize(r,S.map(s=>({top:s.top,up:s.up})),S[0].o.scene),a=on[0],b=on.at(-1),k=norm(sub(c0(r.cams[a]),c0(r.cams[b])))/(norm(sub(c0(rec.cams[a]),c0(rec.cams[b])))||1),P=[],K=[];
+    for(let i=0,st=Math.max(1,r.pts.length/1500);i<r.pts.length;i+=st){ const T=r.pts[i|0],o=T.obs[0],s=S[o[0]],q=(Math.min(s.H-1,Math.floor((o[2]/s.h0+.5)*s.H))*s.W+Math.min(s.W-1,Math.floor((o[1]/s.w+.5)*s.W)))*4; P.push(...T.X); K.push(s.px[q],s.px[q+1],s.px[q+2]); }
+    for(const i of on){ const d=L.deep.get(S[i].id),c=r.cams[i]; if(d)for(let n=0;n<d.dots.length;n+=6){ P.push(...mtv(c.R,[0,1,2].map(j=>d.dots[n+j]*k-c.t[j]))); K.push(d.dots[n+3],d.dots[n+4],d.dots[n+5]); } }
+    tell({type:'live',n:S.length,ids:S.map(s=>s.id),deep:L.deep.size,info:{kind,cams:r.cams.map((c,i)=>({on:c.on,R:c.R,t:c.t,w:S[i].w,h:S[i].h0}))},pos:new Float32Array(P),col:new Uint8Array(K)}); };
+  // 前後の写真がそろって位置が落ち着いたものから、深度の計算を1枚ずつ別のWorkerへ出す
+  const deepen=tell=>{ if(busy||slow||!L?.at||shots[0].o.live<2)return; const rec=L.rec,S=shots.slice(0,L.n),ids=rec.cams.map((c,i)=>i).filter(i=>rec.cams[i].on),i=ids.find(i=>S[i].px&&!L.deep.has(S[i].id)&&!S[i].skip&&L.n-i>4); if(i===undefined)return;
+    const ctr={},vis={}; for(const j of ids){ ctr[j]=mtv(rec.cams[j].R,rec.cams[j].t).map(v=>-v); vis[j]=[]; } for(const T of rec.pts)for(const o of T.obs)vis[o[0]]?.push(T); const nb=beside(i,ids,ctr,vis,S[0].o.nb); if(nb.length<2||vis[i].length<10){ S[i].skip=true; return; }
+    const V=j=>prepDense({w:S[j].W,h:S[j].H,rgba:S[j].px},{...rec.cams[j],f0:rec.cams[j].f0*S[j].W/S[j].w},rec.sh,1e9),v=V(i),B=nb.map(V); busy={id:S[i].id,v,sh:{...rec.sh},nb:B.map((b,k)=>({id:S[nb[k]].id,R:b.R,t:b.t,f:b.f}))}; tell({type:'dwork',id:busy.id,job:{kind:'depth',V:lite(v),nbs:B.map(lite),...band(v,nb,ctr[i],ctr,vis[i],S[0].o.planes)}}); };
+  const depth=(id,out,tell)=>{ const b=busy; busy=null; if(!b||b.id!==id||!L)return; if(!out){ const s=shots.find(s=>s.id===id); if(s)s.skip=true; } else { const{v}=b,dots=[]; for(let q=0,st=Math.max(1,out.z.length/500);q<out.z.length;q+=st){ const i=q|0; if(out.conf[i]<90)continue; const z=out.z[i]; dots.push((i%v.W+.5-v.W/2)/v.f*z,((i/v.W|0)+.5-v.H/2)/v.f*z,z,v.rgba[i*4],v.rgba[i*4+1],v.rgba[i*4+2]); } L.deep.set(id,{...out,W:v.W,H:v.H,f:v.f,R:v.R,t:v.t,sh:b.sh,nb:b.nb,dots}); } deepen(tell); };
+  const step=async tell=>{ const t0=Date.now(),q=(shots[0]?.o?.live?[Q[3],Q[0]]:Q).find(q=>q.length),n=shots.findIndex(s=>!s.done),m=n<0?shots.length:n,due=shots[0]?.o?.live&&!shots[0].o.pano&&m>=5&&m-(L?.n||0)>=(q?3:1);
+    if(!q&&!due){ on=false; return tell({type:'ahead',left:0,n:memo.size}); } if(due){ try{ await pose(tell); }catch{ L={...L,n:m,deep:L?.deep||new Map()}; } deepen(tell); } else { q.shift()(); tell({type:'ahead',left:wait(),n:memo.size}); } setTimeout(step,slow?Math.min(400,Date.now()-t0):0,tell); }; // 映像が遅れているときは、働いた分だけ休む
+  return{push:(m,o,base,tell)=>{ push(m,o,base); if(!on){ on=true; setTimeout(step,0,tell); } },depth,pace:(v,tell)=>{ slow=v; if(!v)deepen(tell); },
+    stop:()=>{ const w=L?.at?.size>=4?{at:L.at,sh:L.sh,mul:L.mul,deep:L.deep}:null; Q=[[],[],[],[]]; shots=[]; L=busy=null; tried=5; slow=false; return w; },clear:()=>memo.clear()}; })();
 // 360°写真。向きと、体の回転で動いた分の位置を解く
 const pano=(imgs,opt,say,pool)=>PANO.run(imgs,opt,say,recall(pool),{toGray,shrink:resizeRGBA,chol:cholSolve,jpeg:JPG});
 const pick32=on=>{ const m=new Map(),n=Math.min(32,on.length); for(let k=0;k<n;k++)m.set(on[Math.floor(k*on.length/n)],k); return m; };
@@ -575,7 +610,7 @@ async function run(add, opt, say, emit, pool, prev) {
     cams:rec.cams.map((c,i)=>({id:i,on:c.on,R:c.R,t:c.t,w:imgs[i].w,h:imgs[i].h,f:c.f0*Math.exp(rec.sh.g)})) };
   const sp=new Float32Array(rec.pts.length*3), scv=new Uint8Array(sp.length); rec.pts.forEach((T,i)=>{ sp.set(T.X,i*3); const o=T.obs[0],m=imgs[o[0]],k=(Math.floor(o[2]+m.h/2)*m.w+Math.floor(o[1]+m.w/2))*4; for(let c=0;c<3;c++)scv[i*3+c]=m.rgba[k+c]; });
   emit({type:'sparse',info,pos:sp,col:scv,vis:sight(rec,pick32(rec.cams.filter(c=>c.on)))}); if(opt.sparse){ if(opt.probe)emit({type:'probe',recess:kind==='object'?findRecess(rec,(await dense(rec,imgs,{size:160,planes:48,nb:3,voxel:1},()=>{},pool)).views):null}); return; }
-  const{V,...d}=await dense(rec,imgs,opt,say,pool,prev?.V); info.recess=kind==='object'?findRecess(rec,d.views):null; for(const i in V)V[i]={W:V[i].W,H:V[i].H,R:V[i].R,t:V[i].t,z:V[i].z,conf:V[i].conf,nb:V[i].nb};
+  const{V,reused,...d}=await dense(rec,imgs,opt,say,pool,prev?.V,opt.warm?.deep); info.early=opt.warm?{at:opt.warm.at.size,deep:reused}:null; info.recess=kind==='object'?findRecess(rec,d.views):null; for(const i in V)V[i]={W:V[i].W,H:V[i].H,R:V[i].R,t:V[i].t,z:V[i].z,conf:V[i].conf,nb:V[i].nb};
   // 範囲を変えて面だけを作り直せるよう、元の写真と深度を持っておく
   const cams=info.cams.map((c,i)=>({...c,k1:rec.sh.k1,k2:rec.sh.k2,im:imgs[i]})).filter(c=>c.on), st={imgs,F:rec.F,cams:rec.cams,sh:rec.sh,pairs:rec.plist,tk:rec.tk,tracks:rec.tracks,kind,groups,V};
   st.remesh=async o=>{ const m=await MESH.build(d.views,d.pos,cams,cams.map(c=>c.im),{res:192,faces:60000,tex:2048,crop:SHAPE.DEF[kind].crop,groups,keep,...o},say,pool); st.vx=m.vx; return m; };
@@ -586,7 +621,7 @@ if (typeof self!=='undefined' && typeof document==='undefined' && typeof postMes
   let wait=null, st=null, photo=null; const say=(stage,p,note)=>postMessage({type:'progress',stage,p,note});
   const pool=(jobs,tick)=>new Promise(res=>{ if(!jobs.length)return res([]); tick(0); wait={res,tick}; postMessage({type:'jobs',jobs}); });
   onmessage=async e=>{ const m=e.data;
-    if(m.ahead)return ahead.push(m.ahead,m.opt,st,(left,n)=>postMessage({type:'ahead',left,n})); if(m.imgs)ahead.stop();
+    const tell=q=>postMessage(q); if(m.ahead)return ahead.push(m.ahead,m.opt,st,tell); if(m.depth)return ahead.depth(m.depth,m.out,tell); if(m.pace!==undefined)return ahead.pace(m.pace,tell); const warm=m.imgs?ahead.stop():null;
     if(m.job){ try{ postMessage({i:m.i,out:work(m.job)}); }catch(err){ postMessage({i:m.i,err:err.message}); } return; }
     if(m.tick!==undefined)return wait.tick(m.tick);
     if(m.results)return wait.res(m.results);
@@ -594,6 +629,6 @@ if (typeof self!=='undefined' && typeof document==='undefined' && typeof postMes
     if(m.locate){ let p=null; try{ p=locate(st,m.locate); }catch{} return postMessage({type:'pose',pose:p,t:m.t}); }
     if(m.remesh){ try{ postMessage({type:'mesh',mesh:await st.remesh(m.remesh)}); }catch(err){ postMessage({type:'mesh',why:err.message}); } return; }
     if(m.opt.pano){ try{ const r=await pano(m.imgs,{...m.opt,load:(i,max)=>new Promise(ok=>{ photo=ok; postMessage({type:'need',i,max}); }),strip:q=>postMessage({type:'strip',...q},[q.px.buffer])},say,pool); postMessage(r,[r.px.buffer,r.jpg.buffer]); }catch(err){ postMessage({type:'error',msg:err.message}); } return; }
-    try{ st=await run(m.imgs,m.opt,say,q=>postMessage(q),pool,m.add?st:null); }catch(err){ postMessage({type:m.add?'refused':'error',msg:err.message}); } ahead.clear(); };
+    try{ st=await run(m.imgs,m.add?m.opt:{...m.opt,warm},say,q=>postMessage(q),pool,m.add?st:null); }catch(err){ postMessage({type:m.add?'refused':'error',msg:err.message}); } ahead.clear(); };
 }
 if (typeof module!=='undefined') module.exports={matchSlow,match,sift,toGray,run,work,ahead,memo,locate,pano,chol:cholSolve};

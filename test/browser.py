@@ -40,6 +40,17 @@ async def demo(b,url):
     await g.click('[data-o=save]'); z=await save(g,'#ply'); print('PLY zip',len(z)); assert len(z)>1e5
     m=await save(g,'#glb'); assert m[:4]==b'glTF' and struct.unpack('<I',m[8:12])[0]==len(m); j=json.loads(m[20:20+struct.unpack('<I',m[12:16])[0]]); f=j['accessors'][3]['count']//3; print('GLB',len(m),f,'面'); assert f>5000 and j['images']
     await end(g)
+# 撮影中の計算。位置と深度を撮影後の計算が引き継ぎ、途切れたらその場で知らせる
+async def live(b,url):
+    g=await page(b,url,permissions=['camera']); R={}
+    for v in '012':
+        await g.evaluate("v=>{ const e=document.getElementById('live2'); e.value=v; e.onchange(); window.__fit=[]; clearInterval(window.__iv); window.__iv=setInterval(()=>{ if(__C.on&&__C.fit)__fit.push([__C.fit.on,__C.fit.n,__C.fit.deep]); },100); }",v); await open_(g,'#demo'); await g.wait_for_function('__C.on',timeout=20000); await g.wait_for_timeout(8500); v=='1' and os.environ.get('SHOT') and await g.screenshot(path=os.environ['SHOT']); await g.wait_for_function('!__C.on&&__S.busy',timeout=30000); await g.wait_for_function(DONE,timeout=180000)
+        R[v]=r=await g.evaluate("[__S.info.early,__S.info.cams.filter(c=>c.on).length,__S.info.n,document.getElementById('rT').textContent,__fit.at(-1)||null,__S.scale]"); print('撮影中の計算',v,r); assert r[1]>=r[2]*.8
+        await g.click('#bBack')
+    assert R['0'][0] is None and R['0'][4] is None; assert R['1'][0]['at']>=5 and R['1'][0]['deep']==0; assert R['2'][0]['deep']>0,R['2']; assert abs(R['2'][5]/R['0'][5]-1)<.05,'実寸が変わった'
+    await g.reload(); assert await g.input_value('#live2')=='2'; await g.click('#rec'); await g.wait_for_function('__C.on&&__C.kf.length>=2',timeout=20000)
+    say="on=>{ const k=__C.kf,c={R:[1,0,0,0,1,0,0,0,1],w:4,h:3}; follow({n:on.length,ids:on.map((_,i)=>k[Math.min(i,k.length-1)].id),deep:0,info:{kind:'object',cams:on.map((o,i)=>({...c,on:!!o,t:[i,0,1]}))},pos:new Float32Array(3),col:new Uint8Array(3)}); }"
+    await g.evaluate("()=>{ window.__cue=[]; new MutationObserver(()=>__cue.push(document.getElementById('cue').textContent)).observe(document.getElementById('cue'),{childList:true}); }"); await g.evaluate(say,[1,1,1,0,0]); assert await g.is_visible('#goal'); await g.wait_for_function("__cue.some(t=>t.includes('途切れた'))",timeout=9000); await g.evaluate(say,[1,1,1,0,1]); assert await g.is_hidden('#goal'); await g.click('#bQuit'); await end(g); await g.context.close()
 # 偽カメラに、箱を上から一周して撮った写真を順に流す。継ぎ足しの誘導から統合までを通す
 async def box(b,url):
     g=await page(b,url,permissions=['camera']); await open_(g,'#sampleB')
@@ -207,7 +218,7 @@ async def main():
         arg=['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--use-fake-ui-for-media-stream']; b=await p.chromium.launch(executable_path=os.environ.get('CHROME'),args=arg+['--use-fake-device-for-media-stream=device-count=3']); film=tempfile.NamedTemporaryFile(suffix='.mjpeg')
         for i in range(17,29): film.write((root/f'docs/box/{i}.jpg').read_bytes()*10)
         film.flush(); b2=await p.chromium.launch(executable_path=os.environ.get('CHROME'),args=arg+['--use-fake-device-for-media-stream','--use-file-for-fake-video-capture='+film.name])
-        T={'record':lambda:record(b,url),'offline':lambda:offline(b,url),'switch':lambda:switch(b,url),'edit':lambda:edit(b,url),'flip':lambda:flip(b,url),'camera':lambda:camera(b,url),'demo':lambda:demo(b,url),'box':lambda:box(b2,url),'room':lambda:room(b,url),'pano18':lambda:pano(b,url,18),'pano40':lambda:pano(b,url,40)}; want=sys.argv[2].split(',') if len(sys.argv)>2 else list(T)
-        for k in(['camera'],['switch'],['offline'],['record','edit'],['demo','box','room'],['pano18','pano40']): await asyncio.gather(*[T[n]() for n in k if n in want])  # カメラの検査は時間に敏感なので、重い計算と並べない
+        T={'record':lambda:record(b,url),'offline':lambda:offline(b,url),'switch':lambda:switch(b,url),'edit':lambda:edit(b,url),'live':lambda:live(b,url),'flip':lambda:flip(b,url),'camera':lambda:camera(b,url),'demo':lambda:demo(b,url),'box':lambda:box(b2,url),'room':lambda:room(b,url),'pano18':lambda:pano(b,url,18),'pano40':lambda:pano(b,url,40)}; want=sys.argv[2].split(',') if len(sys.argv)>2 else list(T)
+        for k in(['camera'],['switch'],['live'],['offline'],['record','edit'],['demo','box','room'],['pano18','pano40']): await asyncio.gather(*[T[n]() for n in k if n in want])  # カメラの検査は時間に敏感なので、重い計算と並べない
         await b.close(); await b2.close(); print('OK')
 asyncio.run(main())

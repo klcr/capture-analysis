@@ -1,5 +1,5 @@
 // 圏外でも開けるように、本体を端末へ保存する。VERSIONはFILESの中身から決まる。docsを変えたら node tools/stamp.js を実行する
-const VERSION='263426dead7d';
+const VERSION='cd57273e4ae8';
 const FILES=['index.html','manifest.webmanifest','icon/180.png','icon/192.png','icon/512.png','js/app.js','js/core.js','js/edit.js','js/jpeg.js','js/mesh.js','js/pano.js','js/sense.js','js/shape.js','js/store.js'];
 const CORE='core-'+VERSION,DEMO='demo',at=p=>new URL(p,self.registration.scope).href;
 // 全部を取り直し、中身が版と合うときだけ保存する。配信の切り替わり中に新旧が混ざると合わず、次に開いたときにやり直す
