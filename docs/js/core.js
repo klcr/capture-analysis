@@ -632,24 +632,25 @@ async function run(add, opt, say, emit, pool, prev) {
   const{V,reused,...d}=await dense(rec,imgs,opt,say,pool,prev?.V,opt.warm?.deep); info.early=opt.warm?{at:opt.warm.at.size,deep:reused}:null; info.recess=kind==='object'?findRecess(rec,d.views):null; for(const i in V)V[i]={W:V[i].W,H:V[i].H,R:V[i].R,t:V[i].t,z:V[i].z,conf:V[i].conf,nb:V[i].nb};
   // 範囲を変えて面だけを作り直せるよう、元の写真と深度を持っておく
   const cams=info.cams.map((c,i)=>({...c,k1:rec.sh.k1,k2:rec.sh.k2,im:imgs[i]})).filter(c=>c.on), st={imgs,F:rec.F,cams:rec.cams,sh:rec.sh,pairs:rec.plist,tk:rec.tk,tracks:rec.tracks,kind,groups,V};
-  st.remesh=async o=>{ const m=await MESH.build(d.views,d.pos,cams,cams.map(c=>c.im),{res:192,faces:60000,tex:2048,crop:SHAPE.DEF[kind].crop,groups,keep,...o},say,pool); st.vx=m.vx; return m; };
+  st.remesh=async o=>{ const m=await MESH.build(d.views,d.pos,cams,cams.map(c=>c.im),{res:192,faces:60000,tex:2048,crop:SHAPE.DEF[kind].crop,groups,keep,load:opt.load,...o},say,pool); st.vx=m.vx; return m; };
   let mesh=null, why=''; if(opt.mesh)try{ mesh=await st.remesh(opt.mesh); }catch(e){ why=e.message; }
   emit({type:'done',info,...d,mesh,why,ms:Date.now()-t0,added:prev?add.length:0}); return st;
 }
 if (typeof self!=='undefined' && typeof document==='undefined' && typeof postMessage==='function') {
   let wait=null, st=null, photo=null, repaint=null; const say=(stage,p,note)=>postMessage({type:'progress',stage,p,note});
   const pool=(jobs,tick)=>new Promise(res=>{ if(!jobs.length)return res([]); tick(0); wait={res,tick}; postMessage({type:'jobs',jobs}); });
+  const give=q=>postMessage(q,q.mesh?[q.mesh.tex.buffer]:[]); // テクスチャ（最大64MB）は複製せずに渡す
   onmessage=async e=>{ const m=e.data;
     const tell=q=>postMessage(q); if(m.ahead)return ahead.push(m.ahead,m.opt,st,tell); if(m.depth)return ahead.depth(m.depth,m.out,tell); if(m.pace!==undefined)return ahead.pace(m.pace,tell); const warm=m.imgs?ahead.stop():null;
     if(m.job){ try{ postMessage({i:m.i,out:work(m.job)}); }catch(err){ postMessage({i:m.i,err:err.message}); } return; }
     if(m.tick!==undefined)return wait.tick(m.tick);
     if(m.results)return wait.res(m.results);
-    if(m.photo)return photo(m.photo);
+    if(m.photo!==undefined)return photo(m.photo);
     if(m.locate){ let p=null; try{ p=locate(st,m.locate); }catch{} return postMessage({type:'pose',pose:p,t:m.t}); }
-    if(m.remesh){ try{ postMessage({type:'mesh',mesh:await st.remesh(m.remesh)}); }catch(err){ postMessage({type:'mesh',why:err.message}); } return; }
-    const sendPano=(r,re)=>postMessage({...r,re},[r.px.buffer,r.jpg.buffer]);
+    if(m.remesh){ try{ give({type:'mesh',mesh:await st.remesh(m.remesh)}); }catch(err){ postMessage({type:'mesh',why:err.message}); } return; }
+    const load=(i,max)=>new Promise(ok=>{ photo=ok; postMessage({type:'need',i,max}); }),sendPano=(r,re)=>postMessage({...r,re},[r.px.buffer,r.jpg.buffer]);
     if(m.retone!==undefined){ try{ sendPano(await repaint(m.retone,Date.now(),say),true); }catch(err){ postMessage({type:'crash',msg:err.message}); } return; }
-    if(m.opt.pano){ try{ const r=await pano(m.imgs,{...m.opt,keep:f=>{ repaint=f; },load:(i,max)=>new Promise(ok=>{ photo=ok; postMessage({type:'need',i,max}); }),strip:q=>postMessage({type:'strip',...q},[q.px.buffer])},say,pool); sendPano(r); }catch(err){ postMessage({type:'error',msg:err.message}); } return; }
-    try{ st=await run(m.imgs,m.add?m.opt:{...m.opt,warm},say,q=>postMessage(q),pool,m.add?st:null); }catch(err){ postMessage({type:m.add?'refused':'error',msg:err.message}); } ahead.clear(); };
+    if(m.opt.pano){ try{ const r=await pano(m.imgs,{...m.opt,keep:f=>{ repaint=f; },load,strip:q=>postMessage({type:'strip',...q},[q.px.buffer])},say,pool); sendPano(r); }catch(err){ postMessage({type:'error',msg:err.message}); } return; }
+    try{ st=await run(m.imgs,{...m.opt,load,...(m.add?{}:{warm})},say,give,pool,m.add?st:null); }catch(err){ postMessage({type:m.add?'refused':'error',msg:err.message}); } ahead.clear(); };
 }
 if (typeof module!=='undefined') module.exports={matchSlow,depthMap,depthSlow,blur,fast,match,sift,toGray,run,work,ahead,memo,locate,pano,chol:cholSolve};
