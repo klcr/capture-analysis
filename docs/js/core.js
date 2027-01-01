@@ -557,7 +557,7 @@ async function dense(rec, imgs, opt, say, pool, old={}, deep=null) {
 
 // 並列に回せる仕事。画面側が複数の Worker に配る
 const work=j=>{ if(j.kind!=='depth'&&j.kind!=='sift')rest(); return job(j); };
-const job=j=>j.kind==='sift'?sift(j.g,j.w,j.h,j.n):j.kind==='match'?match(j.A,j.B):j.kind==='near'?j.Bs.map(B=>match(j.A,B).length):j.kind==='warp'?PANO.warp(j):j.kind==='fill'?PANO.fill(j):j.kind==='plane'?PANO.plane(j):j.kind==='knit'?PANO.match(j):j.kind==='tsdf'?MESH.tsdf(j):depthMap(j.V,j.nbs,j.a,j.b,j.D);
+const job=j=>j.kind==='sift'?sift(j.g,j.w,j.h,j.n):j.kind==='match'?match(j.A,j.B):j.kind==='near'?j.Bs.map(B=>match(j.A,B).length):j.kind==='warp'?PANO.warp(j):j.kind==='merge'?PANO.merge(j,{toGray,sift,match,chol:cholSolve}):j.kind==='fill'?PANO.fill(j):j.kind==='plane'?PANO.plane(j):j.kind==='knit'?PANO.match(j):j.kind==='tsdf'?MESH.tsdf(j):depthMap(j.V,j.nbs,j.a,j.b,j.D);
 // 判定では1枚を1ビットで表すため、32枚を超えたら均等に選ぶ。写真の番号→ビットの番号
 // 撮影しながら進める計算。1枚届くたびに、特徴点、前後との照合、離れた写真との照合の順に片付け、写真の番号で引けるように残す。
 // 本計算は、済んだ分を引き、残りだけを計算する。立体と360°で共通
@@ -637,7 +637,7 @@ async function run(add, opt, say, emit, pool, prev) {
   emit({type:'done',info,...d,mesh,why,ms:Date.now()-t0,added:prev?add.length:0}); return st;
 }
 if (typeof self!=='undefined' && typeof document==='undefined' && typeof postMessage==='function') {
-  let wait=null, st=null, photo=null; const say=(stage,p,note)=>postMessage({type:'progress',stage,p,note});
+  let wait=null, st=null, photo=null, repaint=null; const say=(stage,p,note)=>postMessage({type:'progress',stage,p,note});
   const pool=(jobs,tick)=>new Promise(res=>{ if(!jobs.length)return res([]); tick(0); wait={res,tick}; postMessage({type:'jobs',jobs}); });
   onmessage=async e=>{ const m=e.data;
     const tell=q=>postMessage(q); if(m.ahead)return ahead.push(m.ahead,m.opt,st,tell); if(m.depth)return ahead.depth(m.depth,m.out,tell); if(m.pace!==undefined)return ahead.pace(m.pace,tell); const warm=m.imgs?ahead.stop():null;
@@ -647,7 +647,9 @@ if (typeof self!=='undefined' && typeof document==='undefined' && typeof postMes
     if(m.photo)return photo(m.photo);
     if(m.locate){ let p=null; try{ p=locate(st,m.locate); }catch{} return postMessage({type:'pose',pose:p,t:m.t}); }
     if(m.remesh){ try{ postMessage({type:'mesh',mesh:await st.remesh(m.remesh)}); }catch(err){ postMessage({type:'mesh',why:err.message}); } return; }
-    if(m.opt.pano){ try{ const r=await pano(m.imgs,{...m.opt,load:(i,max)=>new Promise(ok=>{ photo=ok; postMessage({type:'need',i,max}); }),strip:q=>postMessage({type:'strip',...q},[q.px.buffer])},say,pool); postMessage(r,[r.px.buffer,r.jpg.buffer]); }catch(err){ postMessage({type:'error',msg:err.message}); } return; }
+    const sendPano=(r,re)=>postMessage({...r,re},[r.px.buffer,r.jpg.buffer]);
+    if(m.retone!==undefined){ try{ sendPano(await repaint(m.retone,Date.now(),say),true); }catch(err){ postMessage({type:'crash',msg:err.message}); } return; }
+    if(m.opt.pano){ try{ const r=await pano(m.imgs,{...m.opt,keep:f=>{ repaint=f; },load:(i,max)=>new Promise(ok=>{ photo=ok; postMessage({type:'need',i,max}); }),strip:q=>postMessage({type:'strip',...q},[q.px.buffer])},say,pool); sendPano(r); }catch(err){ postMessage({type:'error',msg:err.message}); } return; }
     try{ st=await run(m.imgs,m.add?m.opt:{...m.opt,warm},say,q=>postMessage(q),pool,m.add?st:null); }catch(err){ postMessage({type:m.add?'refused':'error',msg:err.message}); } ahead.clear(); };
 }
 if (typeof module!=='undefined') module.exports={matchSlow,depthMap,depthSlow,blur,fast,match,sift,toGray,run,work,ahead,memo,locate,pano,chol:cholSolve};

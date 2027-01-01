@@ -1,5 +1,5 @@
 # pip install playwright && playwright install chromium ; python3 test/browser.py [URL]
-# 引数は[URL] [検査の名前をコンマで区切ったもの]。名前は camera switch flip offline record demo box room pano18 pano40
+# 引数は[URL] [検査の名前をコンマで区切ったもの]。名前は camera switch flip offline record demo box room pano18 pano40 hdr
 # 模擬撮影、360°写真（サンプルの合成と、広角・望遠寄りの仮想カメラでの撮影）、カメラ撮影の開始と誘導、箱（斜め上16枚→カメラで底を補完）、部屋（一周→写真で床の穴を補完）を検査する
 import asyncio, base64, functools, hashlib, http.server, io, json, os, pathlib, re, struct, sys, tempfile, threading, time, zipfile
 from playwright.async_api import async_playwright
@@ -119,6 +119,8 @@ async def switch(b,url):
     # 明るさ: 固定で暗くなる端末でも、映像の明るさを保つ。つまみは固定中も効く
     await g.evaluate(TRACK); await g.click('#bCam'); await g.wait_for_selector('#cams2 [data-cam]'); C="[...document.querySelectorAll('#cams2 [data-cam]')].map(b=>[b.textContent,b.getAttribute('aria-checked')])"; l=await g.evaluate(C); print('カメラ',l); assert len(l)==4 and l[0]==['自動（背面）','true']
     y=await g.evaluate("[...document.querySelectorAll('#cams2 [data-cam]')].map(b=>b.getBoundingClientRect().top)"); assert y==sorted(y) and len(set(y))==4,'縦に並ぶ'; await g.click('#cams2 [data-cam]:nth-of-type(4)'); now="__C.stream.getVideoTracks()[0]"; await g.wait_for_function(f'n=>__C.pre&&__C.stream&&{now}.label===n',arg=l[3][0],timeout=15000)
+    # 360°写真のHDRが入なら固定のボタンは出さない。切ると、その場で固定できる
+    assert await g.is_hidden('#ae'); await g.click('#bMenu'); await g.click('#bSet'); await g.uncheck('#hdr'); await g.click('#shX'); await g.wait_for_selector('#ae',state='visible',timeout=5000)
     await g.click('#ae'); await g.wait_for_function('__C.fixed&&!__C.fixing',timeout=9000); E=await g.evaluate('__E'); print('固定した明るさ',round(E,2)); assert .85<E<1.15 and await g.inner_text('#ae')=='固定中'
     await g.evaluate(SET,1); await g.wait_for_function('__E>1.8&&__E<2.2',timeout=5000); await g.evaluate(SET,-1); await g.wait_for_function('__E>.45&&__E<.55',timeout=5000); await g.evaluate(SET,.5); await g.wait_for_function('__E>1.3&&__E<1.5',timeout=5000)
     # 撮影へそのまま引き継ぐ
@@ -213,6 +215,21 @@ async def offline(b,url):
     if 'localhost' in url:
         H.down=False; H.bump=True; await x.set_offline(False); await g.reload(); await g.wait_for_function("document.getElementById('bMenu').classList.contains('new')",timeout=30000); assert await g.evaluate('typeof __NEW')=='undefined','知らせる前に新しい版へ変わった'; await g.click('#bMenu'); print('更新',await g.inner_text('#appN')); os.environ.get('SHOT') and await g.screenshot(path=os.environ['SHOT']); await g.click('#bUp'); await g.wait_for_function('typeof __NEW!=="undefined"',timeout=30000); assert await g.evaluate("caches.keys().then(k=>k.filter(n=>n.startsWith('core-')).length)")==1; H.bump=False
     await end(g); await x.close()
+# HDR: 明るい窓のある方向だけ露出を変えて撮り足し、合成し、明るさを後から変える。記録を開き直しても同じ写真から計算できる
+LUX="""()=>{ window.__win=8; window.__exp=[]; const T=MediaStreamTrack.prototype,g=T.getSettings,c0=T.getCapabilities; T.getCapabilities=function(){ return{...c0?.call(this),exposureMode:['continuous','manual'],exposureTime:{min:1,max:2000,step:1},iso:{min:50,max:3200,step:1},...(window.__noEC?{}:{exposureCompensation:{min:-3,max:3,step:.1}})}; }; T.getSettings=function(){ return{...g.call(this),exposureTime:80,iso:200,exposureMode:this.m||'continuous'}; };
+ T.applyConstraints=async function(c){ const a=c.advanced[0],ev=a.exposureMode==='manual'?Math.log2(a.exposureTime*a.iso/16000):a.exposureCompensation||0; this.m=a.exposureMode; __exp.push(ev); setTimeout(()=>{ window.__ev=ev; },180); }; }"""
+MID="async()=>{ const b=await createImageBitmap(await __S.pano.blob,{resizeWidth:512,resizeHeight:256}),c=document.createElement('canvas'); c.width=512; c.height=256; const x=c.getContext('2d'); x.drawImage(b,0,0); const d=x.getImageData(0,0,512,256).data,l=[]; for(let i=0;i<d.length;i+=4)l.push(.3*d[i]+.6*d[i+1]+.1*d[i+2]); l.sort((a,b)=>a-b); return[l[l.length>>1],l.filter(v=>v>250).length/l.length]; }"
+async def hdr(b,url):
+    g=await page(b,url); await open_(g,'#sampleP','0'); await g.wait_for_function(PEND,timeout=120000); await g.evaluate((root/'test/vcam.js').read_text(),18); await g.evaluate(LUX); await g.evaluate('__S.pano=null'); await g.click('#bBack'); assert await g.is_checked('#hdr'); await g.click('#rec'); await g.wait_for_function('__C.on&&__C.can',timeout=15000); assert await g.is_hidden('#ae'); await g.evaluate(SET,.6); assert await g.evaluate("__C.gain===1&&document.getElementById('vid').style.filter.includes('brightness')")
+    await g.evaluate("()=>{ window.__cue=new Set(); new MutationObserver(()=>__cue.add(document.getElementById('cue').textContent)).observe(document.getElementById('cue'),{childList:true}); }"); await g.wait_for_function('__C.tg&&__C.tg.length&&__C.tg.every(q=>q.ok)&&!__C.brk',timeout=150000); k=await g.evaluate('Promise.all(__C.kf.map(async k=>[(await Promise.all(k.subs||[])).map(s=>s.ev),k.pose.slice(6)]))'); dark=[q for q in k if -2.5 in q[0]]; win=[q for q in k if q[1][2]<-.85]
+    print('撮り足し',len(k),'枚のうち 暗め',len(dark),'明るめ',sum(2 in q[0] for q in k),'露出',sorted(set(await g.evaluate('__exp'))),'最後',await g.evaluate('__ev')); assert len(dark)>=2 and all(-2.5 in q[0] for q in win) and win and await g.evaluate('__ev')==0 and any('明暗' in c for c in await g.evaluate('[...__cue]')); await g.click('#rec'); await g.evaluate('clearInterval(__vc)')
+    await g.wait_for_function(PEND,timeout=150000); assert await g.evaluate('!!__S.pano'),await g.inner_text('#err'); m=await g.evaluate('[__S.pano.hdr,__S.pano.ms,__S.pano.cover]'); a=await g.evaluate(MID); print('HDRの合成',m,'中央の明るさと白飛び',a); assert m[0]['dark']>=2 and abs(m[0]['ev']-.6)<1e-6 and m[2]>.98 and a[1]<.01; await g.click('[data-o=pinfo]'); assert '暗め' in await g.inner_text('#pL'); await saved(g)
+    # 明るさだけの変更は、全体を計算し直さない
+    put="v=>{ const e=document.getElementById('pev'); e.value=v; e.oninput(); e.onchange(); }"; await g.click('[data-o=ptone]'); assert await g.input_value('#pev')=='0.6'; Rs=await g.evaluate('String(__S.pano.Rs)'); await g.evaluate("__t0=performance.now()"); await g.evaluate(put,-1); await g.wait_for_function('!__S.busy&&__S.pano.hdr.ev===-1',timeout=60000); t=await g.evaluate('performance.now()-__t0'); c=await g.evaluate(MID); print(f'明るさの変更 {t:.0f}ms',c); assert c[0]<a[0]*.75 and await g.evaluate('String(__S.pano.Rs)')==Rs and t<m[1]/2; os.environ.get('SHOT') and await g.screenshot(path=os.environ['SHOT'])
+    for _ in range(100):
+        if await g.evaluate("Store.files(__S.rec.id).then(F=>Store.parse(F.get('record.json')).tone===-1)"): break
+        await g.wait_for_timeout(100)
+    n=await g.evaluate('__S.photos.reduce((s,p)=>s+(p.subs?.length||0),0)'); await g.reload(); await listed(g); await g.click('.rec .open'); await g.wait_for_function('!!__S.pano&&!__S.busy',timeout=30000); assert await g.evaluate('__S.photos.reduce((s,p)=>s+(p.subs?.length||0),0)')==n and await g.evaluate('__S.pev')==-1; await g.click('[data-o=ptone]'); assert await g.is_hidden('#pRe'); await g.evaluate(put,.5); assert await g.is_visible('#pRe'); await g.click('#pRe'); await g.wait_for_function('__S.busy'); await g.wait_for_function(PEND,timeout=150000); q=await g.evaluate('[__S.pano.hdr.dark,__S.pano.hdr.ev]'); print('開き直して計算',q); assert q==[m[0]['dark'],.5]; await end(g)
 async def main():
     url=sys.argv[1] if len(sys.argv)>1 and sys.argv[1] else None
     if not url:
@@ -221,7 +238,7 @@ async def main():
         arg=['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--use-fake-ui-for-media-stream']; b=await p.chromium.launch(executable_path=os.environ.get('CHROME'),args=arg+['--use-fake-device-for-media-stream=device-count=3']); film=tempfile.NamedTemporaryFile(suffix='.mjpeg')
         for i in range(17,29): film.write((root/f'docs/box/{i}.jpg').read_bytes()*10)
         film.flush(); b2=await p.chromium.launch(executable_path=os.environ.get('CHROME'),args=arg+['--use-fake-device-for-media-stream','--use-file-for-fake-video-capture='+film.name])
-        T={'record':lambda:record(b,url),'offline':lambda:offline(b,url),'switch':lambda:switch(b,url),'edit':lambda:edit(b,url),'live':lambda:live(b,url),'flip':lambda:flip(b,url),'camera':lambda:camera(b,url),'demo':lambda:demo(b,url),'box':lambda:box(b2,url),'room':lambda:room(b,url),'pano18':lambda:pano(b,url,18),'pano40':lambda:pano(b,url,40)}; want=sys.argv[2].split(',') if len(sys.argv)>2 else list(T)
-        for k in(['camera'],['switch'],['live'],['offline'],['record','edit'],['demo','box','room'],['pano18','pano40']): await asyncio.gather(*[T[n]() for n in k if n in want])  # カメラの検査は時間に敏感なので、重い計算と並べない
+        T={'record':lambda:record(b,url),'offline':lambda:offline(b,url),'switch':lambda:switch(b,url),'edit':lambda:edit(b,url),'live':lambda:live(b,url),'flip':lambda:flip(b,url),'camera':lambda:camera(b,url),'demo':lambda:demo(b,url),'box':lambda:box(b2,url),'room':lambda:room(b,url),'pano18':lambda:pano(b,url,18),'pano40':lambda:pano(b,url,40),'hdr':lambda:hdr(b,url)}; want=sys.argv[2].split(',') if len(sys.argv)>2 else list(T)
+        for k in(['camera'],['switch'],['live'],['offline'],['record','edit'],['demo','box','room'],['pano18','pano40'],['hdr']): await asyncio.gather(*[T[n]() for n in k if n in want])  # カメラの検査は時間に敏感なので、重い計算と並べない
         await b.close(); await b2.close(); print('OK')
 asyncio.run(main())
