@@ -87,7 +87,9 @@ async def camera(b,url):
     g=await page(b,url,permissions=['camera']); await g.click('#rec'); await g.wait_for_function('__C.on&&__C.kf.length>0',timeout=20000)
     n=await g.evaluate('__C.kf.length'); await g.click('#add'); await g.wait_for_function(f'__C.kf.length>{n}&&__C.kf.some(k=>k.must)',timeout=10000); 
     for s,c in[("__C.recess={need:54,done:false,at:[0,0,0]};__C.liveN=1e9",'54°以上'),("__C.recess=null;__C.kind='space'",'空間')]:
-        await g.evaluate(s); await g.evaluate("c=>{ window.__cue=[]; new MutationObserver(()=>__cue.push(document.getElementById('cue').textContent)).observe(document.getElementById('cue'),{childList:true,characterData:true,subtree:true}); __cue.push(document.getElementById('cue').textContent); }",c); await g.wait_for_function('c=>__cue.some(t=>t.includes(c))',arg=c,timeout=15000)
+        # 偽カメラの映像では位置が求まらず、その警告が誘導より優先される。誘導を見る間は、位置が分かり、枚数が目標に届かない状態を保つ
+        await g.evaluate('()=>{ clearInterval(window.__hold); const f=()=>{ '+s+"; if(__C.live)__C.live.msg=''; __C.lost=0; __C.kf.length=Math.min(12,__C.kf.length); for(const k of __C.kf)k.par=9; }; f(); window.__hold=setInterval(f,30); }"); await g.evaluate("c=>{ window.__cue=[]; new MutationObserver(()=>__cue.push(document.getElementById('cue').textContent)).observe(document.getElementById('cue'),{childList:true,characterData:true,subtree:true}); __cue.push(document.getElementById('cue').textContent); }",c); await g.wait_for_function('c=>__cue.some(t=>t.includes(c))',arg=c,timeout=15000)
+    await g.evaluate('clearInterval(__hold)')
     # 一時停止: 止めている間は撮らず、再開するとすぐ1枚撮る
     await g.evaluate("__C.kind='object'"); await g.click('#rest'); n=await g.evaluate('__C.kf.length'); assert await g.inner_text('#rest')=='再開' and await g.is_visible('#goal'); await g.wait_for_timeout(2500); assert await g.evaluate('__C.kf.length')==n; assert '一時停止' in await g.inner_text('#cue'); await g.click('#rest'); await g.wait_for_function('n=>__C.kf.length>n',arg=n,timeout=8000); assert await g.is_hidden('#goal') and await g.inner_text('#rest')=='一時停止'
     await g.click('#bQuit'); await g.wait_for_function('__C.pre&&!__C.on',timeout=15000)
